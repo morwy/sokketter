@@ -641,6 +641,44 @@ namespace {
     }
 
     /**
+     * @brief identifies what a list row shows independently of its position: lists are rebuilt
+     * (e.g. by a device list refresh) between a tool call and its deferred dispatch, so the row
+     * number alone may meanwhile name another device.
+     * @return "power_strip:<id>" or "socket:<index>", std::nullopt for other rows.
+     */
+    auto row_identity(QListWidget *list, int row) -> std::optional<std::string>
+    {
+        auto *row_widget = list->itemWidget(list->item(row));
+        if (const auto *power_strip = qobject_cast<PowerStripListItem *>(row_widget))
+        {
+            return "power_strip:" + power_strip->configuration().id;
+        }
+
+        if (const auto *socket = qobject_cast<SocketListItem *>(row_widget))
+        {
+            return "socket:" + std::to_string(socket->socket_index());
+        }
+
+        return std::nullopt;
+    }
+
+    /**
+     * @return the row that currently shows the given identity, -1 if no row does.
+     */
+    auto find_row(QListWidget *list, const std::string &identity) -> int
+    {
+        for (int row = 0; row < list->count(); ++row)
+        {
+            if (row_identity(list, row) == identity)
+            {
+                return row;
+            }
+        }
+
+        return -1;
+    }
+
+    /**
      * @brief what a tool call addresses: a named widget, a list row or a named widget inside a row.
      */
     struct target
@@ -648,6 +686,11 @@ namespace {
         QWidget *widget = nullptr;
         QListWidget *list = nullptr;
         int row = -1;
+
+        /**
+         * @brief row_identity() of the row at resolution time.
+         */
+        std::optional<std::string> identity;
 
         [[nodiscard]] auto is_row() const -> bool
         {
@@ -659,11 +702,17 @@ namespace {
     {
         const auto widget_name = optional_string(arguments, "widget");
         const auto list_name = optional_string(arguments, "list");
-        const auto row = optional_int(arguments, "row");
+        auto row = optional_int(arguments, "row");
+        const auto device_id = optional_string(arguments, "id");
 
-        if (list_name.has_value() != row.has_value())
+        if (row.has_value() && device_id.has_value())
         {
-            throw mcp_tool_error("'list' and 'row' must be given together.");
+            throw mcp_tool_error("Give either 'row' or 'id', not both.");
+        }
+
+        if (list_name.has_value() != (row.has_value() || device_id.has_value()))
+        {
+            throw mcp_tool_error("'list' must be given together with 'row' or 'id'.");
         }
 
         if (!list_name.has_value())
@@ -682,6 +731,18 @@ namespace {
             throw mcp_tool_error("Widget '" + list_name.value() + "' is not a list.");
         }
 
+        if (device_id.has_value())
+        {
+            const auto found = find_row(list, "power_strip:" + device_id.value());
+            if (found < 0)
+            {
+                throw mcp_tool_error("List '" + list_name.value() + "' shows no device with id '" +
+                                     device_id.value() + "'; get_ui_state lists the device ids.");
+            }
+
+            row = found;
+        }
+
         if (row.value() < 0 || row.value() >= list->count())
         {
             throw mcp_tool_error("Row " + std::to_string(row.value()) + " is out of range, list '" +
@@ -689,7 +750,7 @@ namespace {
                                  " rows.");
         }
 
-        target result{nullptr, list, row.value()};
+        target result{nullptr, list, row.value(), row_identity(list, row.value())};
         if (!widget_name.has_value())
         {
             return result;
@@ -803,9 +864,30 @@ namespace {
             }
 
             QPointer<QListWidget> list(resolved.list);
-            const int row = resolved.row;
-            defer(resolved.list, [list, row, is_double_click]() {
-                if (list == nullptr || list->item(row) == nullptr)
+            defer(resolved.list, [list, row = resolved.row, identity = resolved.identity,
+                                     is_double_click]() mutable {
+                if (list == nullptr)
+                {
+                    return;
+                }
+
+                /**
+                 * The list may have been rebuilt since the call: the click goes to the row that
+                 * now shows the same device or socket, or is dropped if none does, instead of
+                 * hitting whatever moved into the old position.
+                 */
+                if (identity.has_value())
+                {
+                    row = find_row(list, identity.value());
+                    if (row < 0)
+                    {
+                        SPDLOG_LOGGER_WARN(APP_LOGGER,
+                            "MCP click on {} dropped, it is no longer listed.", identity.value());
+                        return;
+                    }
+                }
+
+                if (list->item(row) == nullptr)
                 {
                     return;
                 }
@@ -1219,6 +1301,10 @@ namespace {
                                          "power_strip_list_widget or socket_list_widget."}}},
             {"row", {{"type", "integer"}, {"minimum", 0},
                         {"description", "Zero-based row of the list, see get_ui_state."}}},
+            {"id", {{"type", "string"},
+                       {"description", "Instead of row: the id of the device a row of "
+                                       "power_strip_list_widget shows, see get_ui_state. Stays "
+                                       "valid when a refresh reorders the list."}}},
         };
     }
 } // namespace
