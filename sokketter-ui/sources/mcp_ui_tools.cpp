@@ -143,7 +143,14 @@ namespace {
     }
 
     /**
+     * @brief stands in for any non-empty password: a mask as long as the password would carry
+     * its length into the agent's transcript and logs, which outlive the screen.
+     */
+    constexpr auto PASSWORD_MASK = "********";
+
+    /**
      * @brief text a user would read on the widget; secrets typed into password fields are masked.
+     * An empty password field stays empty, so that whether one was entered is still visible.
      */
     auto widget_text(const QWidget *widget) -> std::optional<std::string>
     {
@@ -151,7 +158,7 @@ namespace {
         {
             if (line_edit->echoMode() != QLineEdit::Normal)
             {
-                return std::string(static_cast<size_t>(line_edit->text().size()), '*');
+                return line_edit->text().isEmpty() ? std::string() : std::string(PASSWORD_MASK);
             }
 
             return to_std(line_edit->text());
