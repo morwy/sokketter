@@ -358,19 +358,27 @@ auto mcp_server::stop() -> void
     }
 
     /**
-     * Copy the sockets first: closing a socket may emit disconnected() synchronously, which
+     * Collect the sockets first: closing a socket may emit disconnected() synchronously, which
      * erases it from the connection map. A graceful close is used instead of abort() so that a
-     * response still in the write buffer (e.g. to the very request that switched the server off)
-     * is delivered; requests arriving afterwards are ignored as the socket left the connection map.
+     * response still in the write buffer is delivered; requests arriving afterwards are ignored as
+     * the socket left the connection map.
+     *
+     * A connection with a request in progress (e.g. the very click that switched the server off)
+     * stays until it is answered, then closes (see finish_exchange()).
      */
     std::vector<QTcpSocket *> sockets;
-    sockets.reserve(m_connections.size());
-    for (const auto &[socket, state] : m_connections)
+    for (auto it = m_connections.begin(); it != m_connections.end();)
     {
-        sockets.push_back(socket);
-    }
+        if (it->second.is_waiting)
+        {
+            it->second.is_closing = true;
+            ++it;
+            continue;
+        }
 
-    m_connections.clear();
+        sockets.push_back(it->first);
+        it = m_connections.erase(it);
+    }
 
     for (auto *socket : sockets)
     {
@@ -468,6 +476,12 @@ auto mcp_server::on_ready_read(QTcpSocket *socket) -> void
     }
 
     auto &state = connection_it->second;
+    if (state.is_closing)
+    {
+        socket->readAll();
+        return;
+    }
+
     state.buffer.append(socket->readAll());
 
     if (state.is_waiting || state.is_scheduled || state.is_paused)
@@ -818,12 +832,17 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         return;
     }
 
-    if (!message.is_array() && try_start_async_call(socket, message, keep_alive))
+    if (message.is_array() && message.empty())
     {
+        /**
+         * JSON-RPC answers an empty batch with a single error rather than an empty array.
+         */
+        send_response(socket, 200, "OK", "application/json",
+            to_body(make_error(nullptr, jsonrpc_code::INVALID_REQUEST, "Batch must not be empty.")),
+            keep_alive);
         return;
     }
 
-    std::optional<nlohmann::json> response;
     if (message.is_array() && message.size() > MAX_BATCH_SIZE)
     {
         const auto response = make_error(nullptr, jsonrpc_code::INVALID_REQUEST,
@@ -833,48 +852,95 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         return;
     }
 
-    if (message.is_array())
+    const auto connection_it = m_connections.find(socket);
+    if (connection_it == m_connections.end())
     {
-        /**
-         * Batches were removed from the 2025-06-18 revision but older clients may still send
-         * them; supporting them costs nothing.
-         */
+        return;
+    }
+
+    /**
+     * @brief the connection serves no further request until every message of this one is
+     * answered, which keeps the responses in request order. Most messages are answered right
+     * away; tool calls may answer later.
+     */
+    connection_it->second.is_waiting = true;
+    connection_it->second.idle_timer->stop();
+
+    /**
+     * Batches were removed from the 2025-06-18 revision but older clients may still send them;
+     * their messages are answered together once the last one is.
+     */
+    const bool is_batch = message.is_array();
+    const size_t count = is_batch ? message.size() : 1;
+    auto pending = std::make_shared<exchange>(
+        exchange{is_batch, keep_alive, count, std::vector<std::optional<nlohmann::json>>(count)});
+
+    const QPointer<mcp_server> self(this);
+    const QPointer<QTcpSocket> guard(socket);
+    for (size_t index = 0; index < count; ++index)
+    {
+        dispatch_message(is_batch ? message.at(index) : message,
+            [self, guard, pending, index](std::optional<nlohmann::json> response) {
+                pending->responses[index] = std::move(response);
+                if (--pending->remaining == 0 && self != nullptr && guard != nullptr)
+                {
+                    self->finish_exchange(guard, *pending);
+                }
+            });
+    }
+}
+
+auto mcp_server::finish_exchange(QTcpSocket *socket, const exchange &done) -> void
+{
+    const auto connection_it = m_connections.find(socket);
+    if (connection_it == m_connections.end())
+    {
+        return;
+    }
+
+    /**
+     * @brief a connection of a server that was stopped meanwhile gets its answer, then closes
+     * (see stop()).
+     */
+    const bool is_closing = connection_it->second.is_closing;
+    if (is_closing)
+    {
+        m_connections.erase(connection_it);
+    }
+    else
+    {
+        connection_it->second.is_waiting = false;
+        connection_it->second.idle_timer->start();
+    }
+
+    if (socket->state() != QAbstractSocket::ConnectedState)
+    {
+        return;
+    }
+
+    std::optional<nlohmann::json> response;
+    if (done.is_batch)
+    {
         auto responses = nlohmann::json::array();
-        for (const auto &item : message)
+        for (const auto &item : done.responses)
         {
-            if (auto item_response = handle_message(item); item_response.has_value())
+            if (item.has_value())
             {
-                responses.push_back(std::move(item_response.value()));
+                responses.push_back(item.value());
             }
         }
 
-        if (message.empty())
-        {
-            /**
-             * JSON-RPC answers an empty batch with a single error rather than an empty array.
-             */
-            response =
-                make_error(nullptr, jsonrpc_code::INVALID_REQUEST, "Batch must not be empty.");
-        }
-        else if (!responses.empty())
+        if (!responses.empty())
         {
             response = std::move(responses);
         }
     }
     else
     {
-        response = handle_message(message);
+        response = done.responses.front();
     }
 
-    /**
-     * The handler may have closed the socket (e.g. the MCP server was switched off via its own
-     * settings checkbox), in which case there is nobody left to answer.
-     */
-    if (socket->state() != QAbstractSocket::ConnectedState)
-    {
-        return;
-    }
-
+    const bool keep_alive = done.keep_alive && !is_closing;
     if (!response.has_value())
     {
         /**
@@ -882,17 +948,28 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
          * specification.
          */
         send_response(socket, 202, "Accepted", "", {}, keep_alive);
-        return;
+    }
+    else
+    {
+        send_response(socket, 200, "OK", "application/json", to_body(response.value()), keep_alive);
     }
 
-    send_response(socket, 200, "OK", "application/json", to_body(response.value()), keep_alive);
+    /**
+     * Requests that arrived meanwhile are served on the next event loop iteration, so that an
+     * answer given from within a handler does not recurse into it.
+     */
+    if (!is_closing)
+    {
+        schedule_processing(socket);
+    }
 }
 
-auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<nlohmann::json>
+auto mcp_server::dispatch_message(const nlohmann::json &message, const responder &respond) -> void
 {
     if (!message.is_object())
     {
-        return make_error(nullptr, jsonrpc_code::INVALID_REQUEST, "Invalid JSON-RPC message.");
+        respond(make_error(nullptr, jsonrpc_code::INVALID_REQUEST, "Invalid JSON-RPC message."));
+        return;
     }
 
     /**
@@ -904,7 +981,8 @@ auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<
 
     if (!message.contains("jsonrpc") || message["jsonrpc"] != "2.0")
     {
-        return make_error(id, jsonrpc_code::INVALID_REQUEST, "Invalid JSON-RPC message.");
+        respond(make_error(id, jsonrpc_code::INVALID_REQUEST, "Invalid JSON-RPC message."));
+        return;
     }
 
     if (!message.contains("method"))
@@ -912,19 +990,22 @@ auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<
         /**
          * A response to a server-initiated request; the server never sends any, so ignore it.
          */
-        return std::nullopt;
+        respond(std::nullopt);
+        return;
     }
 
     if (has_id && id.is_null())
     {
-        return make_error(
-            nullptr, jsonrpc_code::INVALID_REQUEST, "Request id must be a string or a number.");
+        respond(make_error(
+            nullptr, jsonrpc_code::INVALID_REQUEST, "Request id must be a string or a number."));
+        return;
     }
 
     const bool is_request = has_id;
     if (!message["method"].is_string())
     {
-        return make_error(id, jsonrpc_code::INVALID_REQUEST, "Method must be a string.");
+        respond(make_error(id, jsonrpc_code::INVALID_REQUEST, "Method must be a string."));
+        return;
     }
 
     const auto method = message["method"].get<std::string>();
@@ -933,11 +1014,24 @@ auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<
     if (!is_request)
     {
         SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server received notification '{}'.", method);
-        return std::nullopt;
+        respond(std::nullopt);
+        return;
     }
 
     SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server received request '{}'.", method);
 
+    if (method == "tools/call")
+    {
+        start_tool_call(id, params, respond);
+        return;
+    }
+
+    respond(handle_method(id, method, params));
+}
+
+auto mcp_server::handle_method(const nlohmann::json &id, const std::string &method,
+    const nlohmann::json &params) const -> nlohmann::json
+{
     try
     {
         if (method == "initialize")
@@ -953,11 +1047,6 @@ auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<
         if (method == "tools/list")
         {
             return make_result(id, handle_tools_list());
-        }
-
-        if (method == "tools/call")
-        {
-            return make_result(id, handle_tools_call(params));
         }
 
         return make_error(id, jsonrpc_code::METHOD_NOT_FOUND, "Method not found: " + method);
@@ -1044,18 +1133,19 @@ auto mcp_server::find_tool_call(const nlohmann::json &params) const
     return {&*tool_it, std::move(arguments)};
 }
 
-auto mcp_server::handle_tools_call(const nlohmann::json &params) const -> nlohmann::json
+auto mcp_server::start_tool_call(
+    const nlohmann::json &id, const nlohmann::json &params, const responder &respond) -> void
 {
-    const auto [tool, arguments] = find_tool_call(params);
-
-    if (!tool->handler)
+    const mcp_tool *tool = nullptr;
+    nlohmann::json arguments;
+    try
     {
-        /**
-         * Single requests of asynchronous tools never get here (see try_start_async_call());
-         * inside a batch the response cannot be deferred.
-         */
-        throw jsonrpc_error{jsonrpc_code::INVALID_REQUEST,
-            "Tool '" + tool->name + "' cannot be called within a batch."};
+        std::tie(tool, arguments) = find_tool_call(params);
+    }
+    catch (const jsonrpc_error &error)
+    {
+        respond(make_error(id, error.code, error.message));
+        return;
     }
 
     /**
@@ -1063,60 +1153,8 @@ auto mcp_server::handle_tools_call(const nlohmann::json &params) const -> nlohma
      */
     SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server calls tool '{}'.", tool->name);
 
-    return run_tool(tool->name, [&tool = tool, &arguments = arguments]() {
-        ensure_known_arguments(*tool, arguments);
-        return tool->handler(arguments);
-    });
-}
-
-auto mcp_server::try_start_async_call(
-    QTcpSocket *socket, const nlohmann::json &message, bool keep_alive) -> bool
-{
-    if (!message.is_object() || message.value("jsonrpc", nlohmann::json()) != "2.0" ||
-        message.value("method", nlohmann::json()) != "tools/call" || !message.contains("id") ||
-        !is_valid_request_id(message["id"]))
-    {
-        /**
-         * Invalid requests are answered with their error by the regular path.
-         */
-        return false;
-    }
-
-    const mcp_tool *tool = nullptr;
-    nlohmann::json arguments;
-    try
-    {
-        std::tie(tool, arguments) = find_tool_call(params_of(message));
-    }
-    catch (const jsonrpc_error &)
-    {
-        /**
-         * Invalid calls are answered with their error by the regular path.
-         */
-        return false;
-    }
-
-    const auto connection_it = m_connections.find(socket);
-    if (!tool->async_handler || connection_it == m_connections.end())
-    {
-        return false;
-    }
-
-    /**
-     * @brief the connection holds back further requests and does not time out while the call
-     * is pending; the completion answers, then resumes serving buffered requests.
-     */
-    connection_it->second.is_waiting = true;
-    connection_it->second.idle_timer->stop();
-
-    SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server calls asynchronous tool '{}'.", tool->name);
-
-    const QPointer<mcp_server> self(this);
-    const QPointer<QTcpSocket> guard(socket);
     auto is_completed = std::make_shared<bool>(false);
-
-    const mcp_completion complete = [self, guard, is_completed, id = message["id"],
-                                        name = tool->name, keep_alive](
+    const mcp_completion complete = [respond, is_completed, id, name = tool->name](
                                         const std::function<nlohmann::json()> &produce) {
         if (*is_completed)
         {
@@ -1126,58 +1164,33 @@ auto mcp_server::try_start_async_call(
         }
 
         *is_completed = true;
-
-        const auto result = run_tool(name, produce);
-
-        /**
-         * The connection may have been closed (or the server stopped) meanwhile, in which
-         * case there is nobody left to answer.
-         */
-        if (self == nullptr || guard == nullptr)
-        {
-            return;
-        }
-
-        const auto it = self->m_connections.find(guard.data());
-        if (it == self->m_connections.end())
-        {
-            return;
-        }
-
-        it->second.is_waiting = false;
-        it->second.idle_timer->start();
-
-        if (guard->state() == QAbstractSocket::ConnectedState)
-        {
-            send_response(
-                guard, 200, "OK", "application/json", to_body(make_result(id, result)), keep_alive);
-        }
-
-        /**
-         * Requests that arrived meanwhile are served on the next event loop iteration, so
-         * that a completion invoked from within a handler does not recurse into it.
-         */
-        self->schedule_processing(guard);
+        respond(make_result(id, run_tool(name, produce)));
     };
 
     /**
-     * @brief a handler that fails before it got to completing (e.g. on wrongly typed arguments)
-     * is answered like a failing synchronous tool: the exception is handed to run_tool(), which
-     * turns every kind into a tool error.
+     * @brief one path for both kinds of tools: a synchronous one completes right away. Whatever
+     * fails before completing (unknown arguments, a handler throwing on wrongly typed ones) is
+     * handed to run_tool(), which turns every kind of exception into a tool error; none may
+     * escape into the event loop, where it would end the application.
      */
     try
     {
         ensure_known_arguments(*tool, arguments);
-        tool->async_handler(arguments, complete);
+        if (tool->async_handler)
+        {
+            tool->async_handler(arguments, complete);
+        }
+        else
+        {
+            complete([tool, &arguments]() { return tool->handler(arguments); });
+        }
     }
     catch (...)
     {
-        complete([error = std::current_exception()]() -> nlohmann::json {
-            std::rethrow_exception(error);
+        complete([exception = std::current_exception()]() -> nlohmann::json {
+            std::rethrow_exception(exception);
         });
     }
-
-    return true;
 }
 
 auto mcp_server::run_tool(const std::string &name, const std::function<nlohmann::json()> &produce)

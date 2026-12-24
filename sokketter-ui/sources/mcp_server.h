@@ -65,7 +65,6 @@ struct mcp_tool
      * runs on the GUI thread, must return promptly and invoke the completion once, at any later
      * point from the GUI thread. While the call is pending, the connection does not process
      * further requests, keeping responses in request order.
-     * @attention such a tool cannot be called within a JSON-RPC batch.
      */
     std::function<void(const nlohmann::json &arguments, mcp_completion complete)> async_handler;
 };
@@ -135,9 +134,16 @@ private:
         QTimer *idle_timer = nullptr;
 
         /**
-         * @brief an asynchronous tool call of this connection has not been answered yet.
+         * @brief a request of this connection has not been answered yet (a tool call answers
+         * later, or a batch waits for its last message).
          */
         bool is_waiting = false;
+
+        /**
+         * @brief the server was stopped while a request was in progress: the connection only
+         * delivers that request's answer, then closes.
+         */
+        bool is_closing = false;
 
         /**
          * @brief serving the next buffered request is scheduled for the next event loop
@@ -193,11 +199,42 @@ private:
     auto take_request(QTcpSocket *socket, QByteArray &buffer) -> std::optional<http_request>;
     auto handle_http_request(QTcpSocket *socket, const http_request &request) -> void;
 
-    [[nodiscard]] auto handle_message(const nlohmann::json &message)
-        -> std::optional<nlohmann::json>;
+    /**
+     * @brief the messages of one HTTP request (one, or the messages of a batch) and their answers
+     * as far as given.
+     */
+    struct exchange
+    {
+        bool is_batch = false;
+        bool keep_alive = true;
+        size_t remaining = 0;
+        std::vector<std::optional<nlohmann::json>> responses;
+    };
+
+    /**
+     * @brief takes the answer to a message: a JSON-RPC response, or std::nullopt for messages
+     * that get none (notifications); invoked once, right away or later.
+     */
+    using responder = std::function<void(std::optional<nlohmann::json> response)>;
+
+    /**
+     * @brief sends the answers of a request once all of its messages are answered, and resumes
+     * serving the connection.
+     */
+    auto finish_exchange(QTcpSocket *socket, const exchange &done) -> void;
+
+    auto dispatch_message(const nlohmann::json &message, const responder &respond) -> void;
+    [[nodiscard]] auto handle_method(const nlohmann::json &id, const std::string &method,
+        const nlohmann::json &params) const -> nlohmann::json;
     [[nodiscard]] auto handle_initialize(const nlohmann::json &params) const -> nlohmann::json;
     [[nodiscard]] auto handle_tools_list() const -> nlohmann::json;
-    [[nodiscard]] auto handle_tools_call(const nlohmann::json &params) const -> nlohmann::json;
+
+    /**
+     * @brief runs a tool call, synchronous and asynchronous tools alike; the answer is given
+     * once the tool completes.
+     */
+    auto start_tool_call(
+        const nlohmann::json &id, const nlohmann::json &params, const responder &respond) -> void;
 
     /**
      * @brief validates the parameters of a tools/call request.
@@ -205,14 +242,6 @@ private:
      */
     [[nodiscard]] auto find_tool_call(const nlohmann::json &params) const
         -> std::pair<const mcp_tool *, nlohmann::json>;
-
-    /**
-     * @brief starts the message as an asynchronous tool call if it is a valid tools/call request
-     * of a tool with an asynchronous handler; the response is sent on completion.
-     * @return true if the call was started, false if the message takes the regular path.
-     */
-    auto try_start_async_call(QTcpSocket *socket, const nlohmann::json &message, bool keep_alive)
-        -> bool;
 
     /**
      * @brief runs a tool and wraps its content, or its tool-level failure, into a tool result.

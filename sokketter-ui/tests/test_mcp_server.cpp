@@ -581,16 +581,24 @@ TEST_F(mcp_server_test, asynchronous_tool_failures_are_tool_errors)
     EXPECT_EQ(still_served["id"], 3);
 }
 
-TEST_F(mcp_server_test, asynchronous_tools_cannot_be_batched)
+TEST_F(mcp_server_test, batches_answer_once_their_asynchronous_calls_completed)
 {
     const auto response = run_client([port = m_port]() {
-        return test_client(port).call(json::array({make_call(1, "later"), make_rpc(2, "ping")}));
+        return test_client(port).call(json::array({make_call(1, "later", {{"delay_ms", 100}}),
+            make_rpc(2, "ping"), make_call(3, "later", {{"delay_ms", 10}, {"fail", true}}),
+            json{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}}));
     });
 
-    ASSERT_TRUE(response.is_array());
-    ASSERT_EQ(response.size(), 2U);
-    EXPECT_EQ(response[0]["error"]["code"], -32600);
+    /**
+     * In request order, the notification without an answer.
+     */
+    ASSERT_TRUE(response.is_array()) << response.dump();
+    ASSERT_EQ(response.size(), 3U);
+    EXPECT_EQ(response[0]["id"], 1);
+    EXPECT_EQ(text_of(response[0]), "done");
     EXPECT_EQ(response[1]["id"], 2);
+    EXPECT_EQ(response[2]["id"], 3);
+    EXPECT_TRUE(response[2]["result"]["isError"].get<bool>());
 }
 
 TEST_F(mcp_server_test, connections_beyond_the_limit_are_refused)
@@ -1100,4 +1108,37 @@ TEST_F(mcp_server_test, clients_that_do_not_read_are_not_served_ahead)
     EXPECT_LT(served_before_reading, CALLS);
     EXPECT_EQ(received, CALLS);
     EXPECT_EQ(served->load(), CALLS);
+}
+
+TEST_F(mcp_server_test, calls_in_progress_are_answered_when_the_server_stops)
+{
+    /**
+     * @brief like the click that unticks the MCP server checkbox: the call stops the server and
+     * answers afterwards, or stops it right away and answers synchronously.
+     */
+    m_server.register_tool({"stop_later", "Stops the server, then answers.", {{"type", "object"}},
+        nullptr, [this](const json &, const mcp_completion &complete) {
+            QTimer::singleShot(0, &m_server, [this]() { m_server.stop(); });
+            QTimer::singleShot(50, &m_server,
+                [complete]() { complete([]() { return text_content("stopped"); }); });
+        }});
+    m_server.register_tool(
+        {"stop_now", "Stops the server and answers.", {{"type", "object"}}, [this](const json &) {
+             m_server.stop();
+             return text_content("stopped");
+         }});
+
+    for (const auto *tool : {"stop_later", "stop_now"})
+    {
+        ASSERT_TRUE(m_server.start(0));
+        const auto [response, closed] = run_client([tool, port = m_server.port()]() {
+            test_client client(port);
+            auto answer = client.call(make_call(1, tool));
+            return std::make_pair(answer, client.wait_closed());
+        });
+
+        EXPECT_EQ(text_of(response), "stopped") << tool << ": " << response.dump();
+        EXPECT_TRUE(closed) << tool;
+        EXPECT_FALSE(m_server.is_running()) << tool;
+    }
 }
