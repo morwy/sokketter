@@ -34,7 +34,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -88,14 +91,62 @@ namespace {
         return arguments[key].get<std::string>();
     }
 
+    /**
+     * @brief an integer argument, read strictly. The JSON library's own conversion turns 1.9 and
+     * true into 1 and wraps 4294967296 to 0, so a wrong 'row' would click a different row than
+     * asked for, which on the socket list switches a different socket. Whole floats such as 2.0
+     * are accepted, as JSON Schema counts them as integers.
+     */
     auto optional_int(const json &arguments, const char *key) -> std::optional<int>
     {
-        if (!arguments.contains(key) || arguments[key].is_null())
+        const auto it = arguments.find(key);
+        if (it == arguments.end() || it->is_null())
         {
             return std::nullopt;
         }
 
-        return arguments[key].get<int>();
+        const auto out_of_range = [key]() {
+            return mcp_tool_error("'" + std::string(key) + "' is out of range.");
+        };
+
+        if (it->is_number_unsigned())
+        {
+            const auto value = it->get<std::uint64_t>();
+            if (value > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+            {
+                throw out_of_range();
+            }
+
+            return static_cast<int>(value);
+        }
+
+        if (it->is_number_integer())
+        {
+            const auto value = it->get<std::int64_t>();
+            if (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())
+            {
+                throw out_of_range();
+            }
+
+            return static_cast<int>(value);
+        }
+
+        if (it->is_number_float())
+        {
+            const auto value = it->get<double>();
+            if (std::isfinite(value) && std::trunc(value) == value)
+            {
+                if (value < std::numeric_limits<int>::min() ||
+                    value > std::numeric_limits<int>::max())
+                {
+                    throw out_of_range();
+                }
+
+                return static_cast<int>(value);
+            }
+        }
+
+        throw mcp_tool_error("'" + std::string(key) + "' must be an integer.");
     }
 
     auto is_internal_widget(const QWidget *widget) -> bool
@@ -1196,8 +1247,9 @@ namespace {
     auto wait_for_idle_tool(QMainWindow *main_window, const ui_access &access,
         const json &arguments, const mcp_completion &complete) -> void
     {
-        const auto timeout_msec = std::clamp(
-            arguments.value("timeout_ms", DEFAULT_WAIT_TIMEOUT_MSEC), 0, MAX_WAIT_TIMEOUT_MSEC);
+        const auto timeout_msec =
+            std::clamp(optional_int(arguments, "timeout_ms").value_or(DEFAULT_WAIT_TIMEOUT_MSEC), 0,
+                MAX_WAIT_TIMEOUT_MSEC);
         const bool include_settings = arguments.value("include_settings", false);
 
         struct wait_state
