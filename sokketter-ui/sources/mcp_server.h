@@ -91,7 +91,8 @@ public:
     auto register_tool(mcp_tool tool) -> void;
 
     /**
-     * @brief starts listening on 127.0.0.1:port; restarts the server if it is already running.
+     * @brief starts listening on 127.0.0.1:port and [::1]:port (if IPv6 is available); restarts
+     * the server if it is already running.
      * @return true in case of success, false otherwise (see error_string()).
      */
     auto start(uint16_t port) -> bool;
@@ -112,7 +113,11 @@ private:
         QByteArray body;
     };
 
-    QTcpServer *m_server = nullptr;
+    /**
+     * @brief listeners on the IPv4 and, where available, the IPv6 loopback address, both on the
+     * same port: clients resolve "localhost" to either. Empty while stopped.
+     */
+    std::vector<QTcpServer *> m_listeners;
 
     /**
      * @brief state of an accepted connection.
@@ -139,7 +144,13 @@ private:
     std::vector<mcp_tool> m_tools;
     QString m_error;
 
-    auto on_new_connection() -> void;
+    /**
+     * @brief opens the listeners for a port (0 picks a free one).
+     * @return the listeners, empty in case of failure (see m_error).
+     */
+    auto open_listeners(uint16_t port) -> std::vector<QTcpServer *>;
+
+    auto on_new_connection(QTcpServer *listener) -> void;
     auto on_ready_read(QTcpSocket *socket) -> void;
 
     /**

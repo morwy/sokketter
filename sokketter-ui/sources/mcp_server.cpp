@@ -91,10 +91,7 @@ namespace {
 
 mcp_server::mcp_server(QObject *parent)
     : QObject(parent)
-    , m_server(new QTcpServer(this))
-{
-    QObject::connect(m_server, &QTcpServer::newConnection, this, &mcp_server::on_new_connection);
-}
+{}
 
 mcp_server::~mcp_server()
 {
@@ -106,22 +103,78 @@ auto mcp_server::register_tool(mcp_tool tool) -> void
     m_tools.push_back(std::move(tool));
 }
 
+auto mcp_server::open_listeners(uint16_t port) -> std::vector<QTcpServer *>
+{
+    /**
+     * @brief with port 0 the IPv4 listener picks a free port, which another program may hold on
+     * the IPv6 loopback address; another free port is tried then.
+     */
+    constexpr int MAX_ATTEMPTS = 5;
+
+    for (int attempt = 0; attempt < MAX_ATTEMPTS; ++attempt)
+    {
+        /**
+         * Loopback only: the server grants full control over the UI (and thereby over the mains
+         * power of connected sockets) without any authentication.
+         */
+        auto *ipv4 = new QTcpServer(this);
+        if (!ipv4->listen(QHostAddress::LocalHost, port))
+        {
+            m_error = ipv4->errorString();
+            delete ipv4;
+            return {};
+        }
+
+        auto *ipv6 = new QTcpServer(this);
+        if (ipv6->listen(QHostAddress::LocalHostIPv6, ipv4->serverPort()))
+        {
+            return {ipv4, ipv6};
+        }
+
+        const auto error = ipv6->serverError();
+        const auto error_string = ipv6->errorString();
+        delete ipv6;
+
+        if (error != QAbstractSocket::AddressInUseError)
+        {
+            /**
+             * IPv6 is disabled or unavailable on this system: nothing can reach the server
+             * through ::1 then, IPv4 alone serves every client.
+             */
+            SPDLOG_LOGGER_WARN(APP_LOGGER,
+                "MCP server listens on IPv4 only, the IPv6 loopback address is unavailable: {}",
+                error_string.toStdString());
+            return {ipv4};
+        }
+
+        delete ipv4;
+
+        /**
+         * A requested port held by another program on ::1 fails the start: clients resolving
+         * "localhost" to ::1 would reach that program instead of this server.
+         */
+        if (port != 0)
+        {
+            m_error = QStringLiteral("The port is in use on the IPv6 loopback address: %1")
+                          .arg(error_string);
+            return {};
+        }
+    }
+
+    m_error = QStringLiteral("No port is free on both loopback addresses.");
+    return {};
+}
+
 auto mcp_server::start(uint16_t port) -> bool
 {
     /**
-     * @brief open the new listener before touching the current one: if the port cannot be
+     * @brief open the new listeners before touching the current ones: if the port cannot be
      * opened (e.g. it is taken), a running server keeps serving on its old port instead of
      * leaving the client without any way back.
-     *
-     * Loopback only: the server grants full control over the UI (and thereby over the mains
-     * power of connected sockets) without any authentication.
      */
-    auto *server = new QTcpServer(this);
-    if (!server->listen(QHostAddress::LocalHost, port))
+    auto listeners = open_listeners(port);
+    if (listeners.empty())
     {
-        m_error = server->errorString();
-        delete server;
-
         SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed starting the MCP server on port {}: {}", port,
             m_error.toStdString());
         return false;
@@ -129,24 +182,34 @@ auto mcp_server::start(uint16_t port) -> bool
 
     stop();
 
-    /**
-     * Accepted connections are re-parented to this object (see on_new_connection()), so
-     * deleting the old listener does not cut off responses still being flushed by stop().
-     */
-    delete m_server;
-    m_server = server;
-    QObject::connect(m_server, &QTcpServer::newConnection, this, &mcp_server::on_new_connection);
+    m_listeners = std::move(listeners);
+    for (auto *listener : m_listeners)
+    {
+        QObject::connect(listener, &QTcpServer::newConnection, this,
+            [this, listener]() { on_new_connection(listener); });
+    }
 
     m_error.clear();
-    SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP server is listening on {}.", endpoint().toStdString());
+    SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP server is listening on {} ({}).", endpoint().toStdString(),
+        m_listeners.size() > 1 ? "IPv4 and IPv6" : "IPv4 only");
     return true;
 }
 
 auto mcp_server::stop() -> void
 {
-    if (m_server->isListening())
+    if (!m_listeners.empty())
     {
-        m_server->close();
+        /**
+         * Accepted connections are re-parented to this object (see on_new_connection()), so
+         * deleting the listeners does not cut off responses still being flushed below.
+         */
+        for (auto *listener : m_listeners)
+        {
+            listener->close();
+            delete listener;
+        }
+
+        m_listeners.clear();
         SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP server was stopped.");
     }
 
@@ -173,12 +236,12 @@ auto mcp_server::stop() -> void
 
 auto mcp_server::is_running() const -> bool
 {
-    return m_server->isListening();
+    return !m_listeners.empty();
 }
 
 auto mcp_server::port() const -> uint16_t
 {
-    return m_server->serverPort();
+    return m_listeners.empty() ? 0 : m_listeners.front()->serverPort();
 }
 
 auto mcp_server::endpoint() const -> QString
@@ -191,18 +254,18 @@ auto mcp_server::error_string() const -> QString
     return m_error;
 }
 
-auto mcp_server::on_new_connection() -> void
+auto mcp_server::on_new_connection(QTcpServer *listener) -> void
 {
-    while (m_server->hasPendingConnections())
+    while (listener->hasPendingConnections())
     {
-        auto *socket = m_server->nextPendingConnection();
+        auto *socket = listener->nextPendingConnection();
         if (socket == nullptr)
         {
             continue;
         }
 
         /**
-         * The listener is replaced when the port changes; owning the socket here keeps a
+         * The listeners are replaced when the port changes; owning the socket here keeps a
          * connection alive until its pending response is delivered.
          */
         socket->setParent(this);

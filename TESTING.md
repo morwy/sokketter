@@ -48,7 +48,8 @@ running USB cases.
 
 The GUI embeds an [MCP](https://modelcontextprotocol.io) server so that an AI agent can drive the
 application like a user. Enable the **MCP server** checkbox in Settings; the status line
-below the checkbox shows the endpoint, by default `http://127.0.0.1:48765/mcp`. The choice is
+below the checkbox shows the endpoint, by default `http://127.0.0.1:48765/mcp` (also served on
+the IPv6 loopback, so `http://localhost:48765/mcp` works too). The choice is
 persisted as `is_mcp_server_enabled` in `sokketter-ui.json`. The port can be changed in the
 **MCP server port** field below it: the value is validated when Enter is pressed (1–65535, an
 invalid entry is reported in the status line), a running server then restarts on the new port,

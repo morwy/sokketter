@@ -101,9 +101,9 @@ namespace {
     class test_client
     {
     public:
-        explicit test_client(uint16_t port)
+        explicit test_client(uint16_t port, const QHostAddress &host = QHostAddress::LocalHost)
         {
-            m_socket.connectToHost(QHostAddress::LocalHost, port);
+            m_socket.connectToHost(host, port);
             m_socket.waitForConnected(IO_TIMEOUT_MSEC);
         }
 
@@ -220,6 +220,12 @@ namespace {
     auto text_of(const json &response) -> std::string
     {
         return response["result"]["content"][0]["text"].get<std::string>();
+    }
+
+    auto is_ipv6_available() -> bool
+    {
+        QTcpServer probe;
+        return probe.listen(QHostAddress::LocalHostIPv6, 0);
     }
 
     auto text_content(const std::string &text) -> json
@@ -636,4 +642,46 @@ TEST_F(mcp_server_test, stop_closes_open_connections)
     EXPECT_TRUE(served);
     EXPECT_TRUE(closed);
     EXPECT_FALSE(m_server.is_running());
+}
+
+TEST_F(mcp_server_test, ipv6_loopback_is_served_on_the_same_port)
+{
+    if (!is_ipv6_available())
+    {
+        GTEST_SKIP() << "IPv6 loopback is not available.";
+    }
+
+    const auto response = run_client([port = m_port]() {
+        return test_client(port, QHostAddress::LocalHostIPv6).call(make_rpc(1, "ping"));
+    });
+
+    EXPECT_EQ(response["id"], 1);
+}
+
+TEST_F(mcp_server_test, port_taken_on_ipv6_only_fails_the_start)
+{
+    if (!is_ipv6_available())
+    {
+        GTEST_SKIP() << "IPv6 loopback is not available.";
+    }
+
+    /**
+     * Another program holds the port on ::1 only: listening on 127.0.0.1 alone would let
+     * clients that resolve "localhost" to ::1 reach that program instead.
+     */
+    QTcpServer blocker;
+    ASSERT_TRUE(blocker.listen(QHostAddress::LocalHostIPv6, 0));
+
+    EXPECT_FALSE(m_server.start(blocker.serverPort()));
+    EXPECT_TRUE(m_server.error_string().contains("IPv6"));
+    EXPECT_TRUE(m_server.is_running());
+    EXPECT_EQ(m_server.port(), m_port);
+}
+
+TEST_F(mcp_server_test, stopped_server_reports_no_port)
+{
+    m_server.stop();
+
+    EXPECT_FALSE(m_server.is_running());
+    EXPECT_EQ(m_server.port(), 0);
 }
