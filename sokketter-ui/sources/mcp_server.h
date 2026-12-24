@@ -138,6 +138,12 @@ private:
          * @brief an asynchronous tool call of this connection has not been answered yet.
          */
         bool is_waiting = false;
+
+        /**
+         * @brief serving the next buffered request is scheduled for the next event loop
+         * iteration (see schedule_processing()).
+         */
+        bool is_scheduled = false;
     };
 
     std::map<QTcpSocket *, connection> m_connections;
@@ -154,10 +160,17 @@ private:
     auto on_ready_read(QTcpSocket *socket) -> void;
 
     /**
-     * @brief serves every complete request buffered for the connection, unless it waits for an
-     * asynchronous tool call.
+     * @brief serves the next complete request buffered for the connection, unless it waits for an
+     * asynchronous tool call, and schedules the one after it.
      */
     auto process_buffer(QTcpSocket *socket) -> void;
+
+    /**
+     * @brief serves the connection's buffered requests on the next event loop iteration. One
+     * request per iteration: the server shares the GUI thread, and a client pipelining many
+     * requests must not freeze the window or hold back other connections until all are served.
+     */
+    auto schedule_processing(QTcpSocket *socket) -> void;
 
     /**
      * @brief answers a request whose handling failed unexpectedly with 500 and closes the

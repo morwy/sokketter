@@ -48,6 +48,13 @@ namespace {
      */
     constexpr int MAX_JSON_DEPTH = 64;
 
+    /**
+     * @brief upper bound of requests in a JSON-RPC batch. A batch is served in one go on the GUI
+     * thread, and its responses are sent as one; MCP clients no longer send batches since the
+     * 2025-06-18 revision, so the limit only keeps a single request from freezing the window.
+     */
+    constexpr size_t MAX_BATCH_SIZE = 16;
+
     constexpr auto MCP_PATH = "/mcp";
 
     /**
@@ -442,69 +449,108 @@ auto mcp_server::on_ready_read(QTcpSocket *socket) -> void
     auto &state = connection_it->second;
     state.buffer.append(socket->readAll());
 
-    if (state.is_waiting)
+    if (state.is_waiting || state.is_scheduled)
     {
         /**
-         * Requests pipelined behind a pending asynchronous call stay buffered until it is
-         * answered; a client that keeps sending meanwhile is cut off instead of growing the
-         * buffer without bound.
+         * Requests pipelined behind a pending asynchronous call, or behind requests not yet
+         * served, stay buffered until their turn; a client that keeps sending meanwhile is cut
+         * off instead of growing the buffer without bound.
          */
         if (state.buffer.size() > MAX_HEADER_SIZE + MAX_BODY_SIZE)
         {
             SPDLOG_LOGGER_WARN(APP_LOGGER,
-                "MCP server closes a connection that kept sending during a pending call.");
+                "MCP server closes a connection that kept sending while requests were pending.");
             socket->abort();
+            return;
         }
 
-        return;
+        if (state.is_waiting)
+        {
+            return;
+        }
     }
 
     state.idle_timer->start();
-    process_buffer(socket);
+    if (!state.is_scheduled)
+    {
+        process_buffer(socket);
+    }
+}
+
+auto mcp_server::schedule_processing(QTcpSocket *socket) -> void
+{
+    const auto connection_it = m_connections.find(socket);
+    if (connection_it == m_connections.end() || connection_it->second.is_scheduled)
+    {
+        return;
+    }
+
+    connection_it->second.is_scheduled = true;
+
+    const QPointer<QTcpSocket> guard(socket);
+    QTimer::singleShot(0, this, [this, guard]() {
+        if (guard == nullptr)
+        {
+            return;
+        }
+
+        const auto it = m_connections.find(guard.data());
+        if (it == m_connections.end())
+        {
+            return;
+        }
+
+        it->second.is_scheduled = false;
+        process_buffer(guard);
+    });
 }
 
 auto mcp_server::process_buffer(QTcpSocket *socket) -> void
 {
-    /**
-     * @brief serve every complete (possibly pipelined) request in the buffer. A handler may close
-     * the socket, so the buffer is looked up again on every iteration.
-     */
-    while (true)
+    const auto connection_it = m_connections.find(socket);
+    if (connection_it == m_connections.end() || connection_it->second.is_waiting ||
+        socket->state() != QAbstractSocket::ConnectedState)
     {
-        const auto connection_it = m_connections.find(socket);
-        if (connection_it == m_connections.end() || connection_it->second.is_waiting ||
-            socket->state() != QAbstractSocket::ConnectedState)
-        {
-            return;
-        }
+        return;
+    }
 
-        auto request = take_request(socket, connection_it->second.buffer);
-        if (!request.has_value())
-        {
-            return;
-        }
+    auto request = take_request(socket, connection_it->second.buffer);
+    if (!request.has_value())
+    {
+        return;
+    }
 
-        /**
-         * @brief this runs from socket and timer signals: an exception escaping into the Qt
-         * event loop would end the application, so a failing request only costs its connection.
-         */
-        try
-        {
-            handle_http_request(socket, request.value());
-        }
-        catch (const std::exception &exception)
-        {
-            SPDLOG_LOGGER_ERROR(
-                APP_LOGGER, "MCP server failed to handle a request: {}", exception.what());
-            fail_connection(socket);
-            return;
-        }
-        catch (...)
-        {
-            SPDLOG_LOGGER_ERROR(APP_LOGGER, "MCP server failed to handle a request.");
-            fail_connection(socket);
-            return;
-        }
+    /**
+     * @brief this runs from socket and timer signals: an exception escaping into the Qt event
+     * loop would end the application, so a failing request only costs its connection.
+     */
+    try
+    {
+        handle_http_request(socket, request.value());
+    }
+    catch (const std::exception &exception)
+    {
+        SPDLOG_LOGGER_ERROR(
+            APP_LOGGER, "MCP server failed to handle a request: {}", exception.what());
+        fail_connection(socket);
+        return;
+    }
+    catch (...)
+    {
+        SPDLOG_LOGGER_ERROR(APP_LOGGER, "MCP server failed to handle a request.");
+        fail_connection(socket);
+        return;
+    }
+
+    /**
+     * The handler may have closed the socket or started an asynchronous call, which resumes
+     * serving once answered.
+     */
+    const auto after_it = m_connections.find(socket);
+    if (after_it != m_connections.end() && !after_it->second.is_waiting &&
+        !after_it->second.buffer.isEmpty() && socket->state() == QAbstractSocket::ConnectedState)
+    {
+        schedule_processing(socket);
     }
 }
 
@@ -723,6 +769,15 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
     }
 
     std::optional<nlohmann::json> response;
+    if (message.is_array() && message.size() > MAX_BATCH_SIZE)
+    {
+        const auto response = make_error(nullptr, jsonrpc_code::INVALID_REQUEST,
+            "Batch must not hold more than " + std::to_string(MAX_BATCH_SIZE) + " requests.");
+        send_response(
+            socket, 400, "Bad Request", "application/json", to_body(response), keep_alive);
+        return;
+    }
+
     if (message.is_array())
     {
         /**
@@ -1047,12 +1102,7 @@ auto mcp_server::try_start_async_call(
          * Requests that arrived meanwhile are served on the next event loop iteration, so
          * that a completion invoked from within a handler does not recurse into it.
          */
-        QTimer::singleShot(0, self, [self, guard]() {
-            if (self != nullptr && guard != nullptr)
-            {
-                self->process_buffer(guard);
-            }
-        });
+        self->schedule_processing(guard);
     };
 
     /**

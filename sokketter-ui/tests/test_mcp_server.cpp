@@ -988,3 +988,67 @@ TEST_F(mcp_server_test, only_json_content_is_accepted)
 
     EXPECT_EQ(statuses, (std::vector<int>{415, 415, 415, 415, 415, 415, 200, 200, 200}));
 }
+
+TEST_F(mcp_server_test, batches_are_limited)
+{
+    const auto make_batch = [](int size) {
+        auto batch = json::array();
+        for (int index = 0; index < size; ++index)
+        {
+            batch.push_back(make_call(index + 1, "echo", {{"text", std::to_string(index)}}));
+        }
+
+        return batch;
+    };
+
+    const auto [at_limit, over_limit] = run_client([&, port = m_port]() {
+        test_client client(port);
+        auto first = client.call(make_batch(16));
+        auto second = client.request(make_request(make_batch(17).dump()));
+        return std::make_pair(first, second);
+    });
+
+    ASSERT_TRUE(at_limit.is_array());
+    EXPECT_EQ(at_limit.size(), 16U);
+    ASSERT_TRUE(over_limit.has_value());
+    EXPECT_EQ(over_limit->status, 400);
+    EXPECT_EQ(over_limit->as_json()["error"]["code"], -32600);
+}
+
+TEST_F(mcp_server_test, pipelined_requests_take_turns_with_other_events)
+{
+    /**
+     * @brief records the order in which the calls ran; the first one also posts an event, which
+     * runs before the second call only if the server returns to the event loop in between.
+     */
+    auto order = std::make_shared<std::vector<std::string>>();
+    m_server.register_tool(
+        {"mark", "Records its call.", {{"type", "object"}}, [this, order](const json &arguments) {
+             const auto name = arguments.value("name", std::string());
+             order->push_back(name);
+             if (name == "first")
+             {
+                 QTimer::singleShot(0, &m_server, [order]() { order->push_back("event"); });
+             }
+
+             return text_content(name);
+         }});
+
+    const auto responses = run_client([port = m_port]() {
+        test_client client(port);
+        client.send(make_request(make_call(1, "mark", {{"name", "first"}}).dump()) +
+                    make_request(make_call(2, "mark", {{"name", "second"}}).dump()) +
+                    make_request(make_call(3, "mark", {{"name", "third"}}).dump()));
+        std::vector<std::string> texts;
+        for (int index = 0; index < 3; ++index)
+        {
+            const auto response = client.read();
+            texts.push_back(response.has_value() ? text_of(response->as_json()) : "");
+        }
+
+        return texts;
+    });
+
+    EXPECT_EQ(responses, (std::vector<std::string>{"first", "second", "third"}));
+    EXPECT_EQ(*order, (std::vector<std::string>{"first", "event", "second", "third"}));
+}
