@@ -3,6 +3,7 @@
 #include <Qt/EmptyPowerStripListItem.h>
 #include <Qt/PowerStripListItem.h>
 #include <Qt/SocketListItem.h>
+#include <app_logger.h>
 #include <app_settings_storage.h>
 #include <mcp_server.h>
 
@@ -26,6 +27,8 @@
 #include <QStackedWidget>
 #include <QTextEdit>
 #include <QTimer>
+
+#include <spdlog/spdlog.h>
 
 #include <functional>
 #include <optional>
@@ -647,6 +650,20 @@ namespace {
                 throw mcp_tool_error(target_label(resolved) + " is not clickable.");
             }
 
+            /**
+             * @brief a row widget is disabled while its action is in progress (a socket is
+             * disabled until the device confirmed the toggle); a further click would queue a
+             * second toggle of real mains power, so it is refused like the row reports itself
+             * in get_ui_state.
+             */
+            if (const auto *row_widget = resolved.list->itemWidget(item);
+                row_widget != nullptr && !row_widget->isEnabled())
+            {
+                throw mcp_tool_error(target_label(resolved) +
+                                     " is disabled, an action on it is still in progress; check "
+                                     "get_ui_state until it is enabled again.");
+            }
+
             QPointer<QListWidget> list(resolved.list);
             const int row = resolved.row;
             defer(resolved.list, [list, row, is_double_click]() {
@@ -656,6 +673,19 @@ namespace {
                 }
 
                 auto *list_item = list->item(row);
+
+                /**
+                 * Re-check at dispatch: clicks that arrived together pass the check above before
+                 * the first one ran and disabled the row.
+                 */
+                if (const auto *row_widget = list->itemWidget(list_item);
+                    row_widget != nullptr && !row_widget->isEnabled())
+                {
+                    SPDLOG_LOGGER_WARN(APP_LOGGER,
+                        "MCP click on row {} dropped, an action on it is still in progress.", row);
+                    return;
+                }
+
                 list->scrollToItem(list_item);
                 send_mouse_click(
                     list->viewport(), list->visualItemRect(list_item).center(), is_double_click);
