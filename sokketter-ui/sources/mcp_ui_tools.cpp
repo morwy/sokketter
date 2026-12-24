@@ -53,10 +53,14 @@ namespace {
         return json{{"type", "text"}, {"text", text}};
     }
 
+    /**
+     * @brief serializes structured tool output compactly: the reader is a model, for which
+     * indentation only costs tokens (pretty-printing roughly doubled the size of a state dump).
+     */
     auto json_content(const json &value) -> json
     {
         return json::array(
-            {text_content(value.dump(2, ' ', false, json::error_handler_t::replace))});
+            {text_content(value.dump(-1, ' ', false, json::error_handler_t::replace))});
     }
 
     /**
