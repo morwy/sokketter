@@ -79,6 +79,11 @@ claude mcp add --transport http sokketter http://127.0.0.1:48765/mcp
 | `answer_dialog` | Clicks a button of the open dialog by its text (e.g. `Yes` / `No`).                                       |
 | `screenshot`    | PNG of the main window, the open modal dialog or a named widget, at logical size; `max_width` shrinks it, `native_resolution` keeps physical pixels. |
 
+The tools carry MCP annotations: `get_ui_state`, `wait_for_idle`, `list_widgets` and `screenshot`
+are marked read-only; `click`, `set_text` and `answer_dialog` are marked destructive and not
+idempotent, and `click` and `set_text` as reaching beyond the application (they can switch sockets
+or log in to a device). Clients that ask before acting use these hints.
+
 Actions run on the UI event loop and device I/O happens in the background, so call `wait_for_idle`
 after an action to get the resulting state. Combine with fake devices to test without hardware: set
 `LIBSOKKETTER_TEST_DEVICE_NUMBER` to the device count and, to exercise the login page,

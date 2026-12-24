@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -396,6 +397,47 @@ TEST_F(mcp_ui_tools_test, form_rows_are_summarized_by_title_fields_and_controls)
     EXPECT_EQ(form["controls"][0]["name"], "form_remove_label");
     EXPECT_EQ(form["controls"][0]["clickable"], true);
     EXPECT_EQ(form["texts"], json::array({"Changes apply on save."})) << form.dump();
+}
+
+TEST_F(mcp_ui_tools_test, tools_tell_clients_which_ones_only_read)
+{
+    const auto response =
+        run_client([port = m_port]() { return test_client(port).call(make_rpc(1, "tools/list")); });
+
+    std::map<std::string, json> annotations;
+    std::map<std::string, std::string> titles;
+    for (const auto &tool : response["result"]["tools"])
+    {
+        annotations[tool["name"]] = tool.value("annotations", json());
+        titles[tool["name"]] = tool.value("title", "");
+    }
+
+    /**
+     * The test's own helper tools (reverse_devices, drop_device_a) carry no annotations.
+     */
+    for (const auto *name : {"get_ui_state", "wait_for_idle", "list_widgets", "screenshot", "click",
+             "set_text", "answer_dialog"})
+    {
+        EXPECT_FALSE(titles[name].empty()) << name;
+    }
+
+    for (const auto *name : {"get_ui_state", "wait_for_idle", "list_widgets", "screenshot"})
+    {
+        EXPECT_EQ(annotations[name].value("readOnlyHint", false), true) << name;
+    }
+
+    for (const auto *name : {"click", "set_text", "answer_dialog"})
+    {
+        EXPECT_EQ(annotations[name].value("readOnlyHint", true), false) << name;
+        EXPECT_EQ(annotations[name].value("destructiveHint", false), true) << name;
+        EXPECT_EQ(annotations[name].value("idempotentHint", true), false) << name;
+    }
+
+    /**
+     * A click can switch a socket, so it reaches beyond the application.
+     */
+    EXPECT_EQ(annotations["click"].value("openWorldHint", false), true);
+    EXPECT_EQ(annotations["answer_dialog"].value("openWorldHint", true), false);
 }
 
 TEST_F(mcp_ui_tools_test, list_widgets_reports_the_current_page_unless_asked_for_more)

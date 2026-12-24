@@ -109,6 +109,36 @@ TEST_F(mcp_server_test, tools_list_reports_every_registered_tool)
     EXPECT_EQ(names, (std::vector<std::string>{"echo", "fail", "later", "throws_early"}));
 }
 
+TEST_F(mcp_server_test, tool_annotations_are_listed_with_their_title)
+{
+    m_server.register_tool({"annotated", "Has annotations.", {{"type", "object"}},
+        [](const json &) { return json::array(); }, nullptr,
+        {{"title", "Annotated tool"}, {"readOnlyHint", true}}});
+
+    const auto response =
+        run_client([port = m_port]() { return test_client(port).call(make_rpc(1, "tools/list")); });
+
+    json annotated;
+    json plain;
+    for (const auto &tool : response["result"]["tools"])
+    {
+        if (tool["name"] == "annotated")
+        {
+            annotated = tool;
+        }
+        else if (tool["name"] == "echo")
+        {
+            plain = tool;
+        }
+    }
+
+    EXPECT_EQ(annotated["title"], "Annotated tool") << annotated.dump();
+    EXPECT_EQ(
+        annotated["annotations"], json({{"title", "Annotated tool"}, {"readOnlyHint", true}}));
+    EXPECT_FALSE(plain.contains("annotations")) << plain.dump();
+    EXPECT_FALSE(plain.contains("title")) << plain.dump();
+}
+
 TEST_F(mcp_server_test, tool_call_returns_the_tool_content)
 {
     const auto response = run_client([port = m_port]() {

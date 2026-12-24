@@ -1124,8 +1124,18 @@ auto mcp_server::handle_tools_list() const -> nlohmann::json
     auto tools = nlohmann::json::array();
     for (const auto &tool : m_tools)
     {
-        tools.push_back({{"name", tool.name}, {"description", tool.description},
-            {"inputSchema", tool.input_schema}});
+        nlohmann::json listed{{"name", tool.name}, {"description", tool.description},
+            {"inputSchema", tool.input_schema}};
+        if (tool.annotations.is_object())
+        {
+            listed["annotations"] = tool.annotations;
+            if (const auto title = tool.annotations.find("title"); title != tool.annotations.end())
+            {
+                listed["title"] = *title;
+            }
+        }
+
+        tools.push_back(std::move(listed));
     }
 
     return nlohmann::json{{"tools", std::move(tools)}};

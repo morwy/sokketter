@@ -86,6 +86,13 @@ struct mcp_tool
      * further requests, keeping responses in request order.
      */
     std::function<void(const nlohmann::json &arguments, mcp_completion complete)> async_handler;
+
+    /**
+     * @brief optional MCP tool annotations (title, readOnlyHint, destructiveHint,
+     * idempotentHint, openWorldHint), which clients use to decide which calls to confirm with
+     * the user. Listed as given; a title is also listed as the tool's display title.
+     */
+    nlohmann::json annotations = nullptr;
 };
 
 /**
