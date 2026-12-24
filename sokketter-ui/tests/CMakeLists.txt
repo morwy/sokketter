@@ -14,6 +14,16 @@ set(TESTED_FILES
     ${UI_SOURCES}/mcp_server.cpp
     ${UI_SOURCES}/mcp_ui_tools.h
     ${UI_SOURCES}/mcp_ui_tools.cpp
+    ${UI_SOURCES}/mcp_ui_actions.h
+    ${UI_SOURCES}/mcp_ui_actions.cpp
+    ${UI_SOURCES}/mcp_ui_common.h
+    ${UI_SOURCES}/mcp_ui_common.cpp
+    ${UI_SOURCES}/mcp_ui_describe.h
+    ${UI_SOURCES}/mcp_ui_describe.cpp
+    ${UI_SOURCES}/mcp_ui_observe.h
+    ${UI_SOURCES}/mcp_ui_observe.cpp
+    ${UI_SOURCES}/mcp_ui_targets.h
+    ${UI_SOURCES}/mcp_ui_targets.cpp
     ${UI_SOURCES}/app_settings.h
     ${UI_SOURCES}/app_settings.cpp
     ${UI_SOURCES}/app_settings_storage.h
