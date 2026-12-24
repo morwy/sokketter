@@ -21,12 +21,18 @@ set(TESTED_FILES
     ${UI_SOURCES}/Qt/EmptyPowerStripListItem.h
     ${UI_SOURCES}/Qt/EmptyPowerStripListItem.cpp
     ${UI_SOURCES}/Qt/EmptyPowerStripListItem.ui
+    ${UI_SOURCES}/Qt/Header2Label.h
+    ${UI_SOURCES}/Qt/Header2Label.cpp
+    ${UI_SOURCES}/Qt/HeaderLabel.h
+    ${UI_SOURCES}/Qt/HeaderLabel.cpp
     ${UI_SOURCES}/Qt/PowerStripListItem.h
     ${UI_SOURCES}/Qt/PowerStripListItem.cpp
     ${UI_SOURCES}/Qt/PowerStripListItem.ui
     ${UI_SOURCES}/Qt/SocketListItem.h
     ${UI_SOURCES}/Qt/SocketListItem.cpp
     ${UI_SOURCES}/Qt/SocketListItem.ui
+    ${UI_SOURCES}/Qt/SubheaderLabel.h
+    ${UI_SOURCES}/Qt/SubheaderLabel.cpp
     ${UI_SOURCES}/Qt/SubLabel.h
     ${UI_SOURCES}/Qt/SubLabel.cpp
     ${THIRD_PARTY}/ClickableLabel/ClickableLabel.h

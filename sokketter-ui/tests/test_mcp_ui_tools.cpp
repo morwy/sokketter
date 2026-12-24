@@ -1,4 +1,5 @@
 #include <ClickableLabel.h>
+#include <Header2Label.h>
 #include <PowerStripListItem.h>
 #include <SocketListItem.h>
 #include <mcp_server.h>
@@ -134,6 +135,7 @@ namespace {
                     const auto *row = qobject_cast<SocketListItem *>(sockets->itemWidget(item));
                     events.push_back("toggled " + std::to_string(row->socket_index()));
                 });
+            add_form_list(socket_page);
             QObject::connect(add_button(socket_page, "back_button", "Back"), &QPushButton::clicked,
                 this, [this]() {
                     events.push_back("back");
@@ -177,6 +179,36 @@ namespace {
             list->setObjectName(name);
             page->layout()->addWidget(list);
             return list;
+        }
+
+        /**
+         * @brief a list with one form row, laid out like the device configuration forms: a
+         * header, a captioned field, a clickable label and a trailing hint.
+         */
+        static auto add_form_list(QWidget *page) -> void
+        {
+            auto *list = add_list(page, "form_list");
+            auto *form = new QWidget();
+            form->setObjectName("form_row");
+            auto *layout = new QVBoxLayout(form);
+
+            auto *title = new Header2Label(form);
+            title->setText("Socket 1");
+            layout->addWidget(title);
+            auto *caption = new QLabel("Name", form);
+            layout->addWidget(caption);
+            auto *name = new QLineEdit("Lamp", form);
+            name->setObjectName("form_name_edit");
+            layout->addWidget(name);
+            auto *remove = new ClickableLabel(form);
+            remove->setObjectName("form_remove_label");
+            remove->setText("Remove");
+            layout->addWidget(remove);
+            layout->addWidget(new QLabel("Changes apply on save.", form));
+
+            auto *item = new QListWidgetItem(list);
+            item->setSizeHint(form->sizeHint());
+            list->setItemWidget(item, form);
         }
 
         static auto add_button(QWidget *page, const char *name, const char *text) -> QPushButton *
@@ -337,6 +369,33 @@ TEST_F(mcp_ui_tools_test, state_reports_page_rows_and_activity)
      * Lists of other pages are not visible.
      */
     EXPECT_FALSE(parsed["visible_lists"].contains("socket_list"));
+}
+
+TEST_F(mcp_ui_tools_test, form_rows_are_summarized_by_title_fields_and_controls)
+{
+    m_window.pages->setCurrentWidget(m_window.socket_page);
+
+    const auto state = run_client([port = m_port]() {
+        test_client client(port);
+        return call_tool(client, "get_ui_state");
+    });
+
+    ASSERT_FALSE(state.is_error) << state.text;
+    const auto parsed = state.as_json();
+    const auto &rows = parsed["visible_lists"]["form_list"]["rows"];
+    ASSERT_EQ(rows.size(), 1U) << parsed.dump();
+
+    const auto &form = rows[0];
+    EXPECT_EQ(form["kind"], "QWidget");
+    EXPECT_EQ(form["title"], "Socket 1") << form.dump();
+    ASSERT_EQ(form["fields"].size(), 1U) << form.dump();
+    EXPECT_EQ(form["fields"][0]["name"], "form_name_edit");
+    EXPECT_EQ(form["fields"][0]["label"], "Name");
+    EXPECT_EQ(form["fields"][0]["value"], "Lamp");
+    ASSERT_EQ(form["controls"].size(), 1U) << form.dump();
+    EXPECT_EQ(form["controls"][0]["name"], "form_remove_label");
+    EXPECT_EQ(form["controls"][0]["clickable"], true);
+    EXPECT_EQ(form["texts"], json::array({"Changes apply on save."})) << form.dump();
 }
 
 TEST_F(mcp_ui_tools_test, list_widgets_reports_the_current_page_unless_asked_for_more)

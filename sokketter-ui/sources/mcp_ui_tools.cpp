@@ -1,8 +1,12 @@
 #include <mcp_ui_tools.h>
 
+#include <ClickableLabel.h>
 #include <Qt/EmptyPowerStripListItem.h>
+#include <Qt/Header2Label.h>
+#include <Qt/HeaderLabel.h>
 #include <Qt/PowerStripListItem.h>
 #include <Qt/SocketListItem.h>
+#include <Qt/SubheaderLabel.h>
 #include <app_logger.h>
 #include <app_settings_storage.h>
 #include <mcp_server.h>
@@ -259,13 +263,13 @@ namespace {
             return true;
         }
 
-        if (qobject_cast<const QLabel *>(widget) != nullptr)
+        if (const auto *label = qobject_cast<const QLabel *>(widget))
         {
             /**
              * Clickable labels act as buttons, plain labels only matter when they show something.
              */
-            return widget->inherits("ClickableLabel") ||
-                   !qobject_cast<const QLabel *>(widget)->text().isEmpty();
+            return qobject_cast<const ClickableLabel *>(widget) != nullptr ||
+                   !label->text().isEmpty();
         }
 
         return qobject_cast<const QAbstractButton *>(widget) != nullptr ||
@@ -314,7 +318,7 @@ namespace {
             description["visible"] = false;
         }
 
-        if (widget->inherits("ClickableLabel"))
+        if (qobject_cast<const ClickableLabel *>(widget) != nullptr)
         {
             description["clickable"] = true;
         }
@@ -371,8 +375,9 @@ namespace {
 
     auto is_header_label(const QWidget *widget) -> bool
     {
-        return widget->inherits("HeaderLabel") || widget->inherits("Header2Label") ||
-               widget->inherits("SubheaderLabel");
+        return qobject_cast<const HeaderLabel *>(widget) != nullptr ||
+               qobject_cast<const Header2Label *>(widget) != nullptr ||
+               qobject_cast<const SubheaderLabel *>(widget) != nullptr;
     }
 
     auto is_input_widget(const QWidget *widget) -> bool
@@ -451,7 +456,7 @@ namespace {
             }
 
             if (qobject_cast<QAbstractButton *>(child) != nullptr ||
-                child->inherits("ClickableLabel"))
+                qobject_cast<ClickableLabel *>(child) != nullptr)
             {
                 flush_caption();
                 controls.push_back(describe_widget(child, options));
@@ -1136,7 +1141,7 @@ namespace {
         });
     }
 
-    auto set_text_tool(QMainWindow *main_window, const json &arguments) -> json
+    auto set_text_tool(const json &arguments) -> json
     {
         if (!arguments.contains("text") || !arguments["text"].is_string())
         {
@@ -1742,7 +1747,7 @@ auto register_ui_tools(mcp_server &server, QMainWindow *main_window, ui_access a
         "the new port.",
         {{"type", "object"}, {"properties", set_text_properties},
             {"required", json::array({"text"})}},
-        bind(set_text_tool)});
+        [](const json &arguments) { return set_text_tool(arguments); }});
 
     server.register_tool({"answer_dialog",
         "Clicks a button of the open dialog (e.g. 'Yes' or 'No' of a confirmation, 'OK' of the "
