@@ -194,8 +194,12 @@ namespace mcp_ui {
             auto widgets = json::array();
             for (auto *widget : window->findChildren<QWidget *>())
             {
-                if (is_internal_widget(widget) || !is_interesting_widget(widget) ||
-                    hosting_list(widget) != nullptr)
+                /**
+                 * Widgets of dialogs the window owns are listed with their dialog, which is a
+                 * window of its own, not a second time with the window.
+                 */
+                if (widget->window() != window || is_internal_widget(widget) ||
+                    !is_interesting_widget(widget) || hosting_list(widget) != nullptr)
                 {
                     continue;
                 }

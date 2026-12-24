@@ -71,7 +71,12 @@ namespace mcp_ui {
 
             for (auto *candidate : candidates)
             {
-                if (hosting_list(candidate) != nullptr)
+                /**
+                 * findChildren() also descends into dialogs the window owns, which are top-level
+                 * windows of their own: each widget is only taken for the window it is shown in,
+                 * so that it is not found twice and reported as ambiguous.
+                 */
+                if (candidate->window() != window || hosting_list(candidate) != nullptr)
                 {
                     continue;
                 }

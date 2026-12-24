@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <QApplication>
+#include <QDialog>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
@@ -587,6 +588,52 @@ TEST_F(mcp_ui_tools_test, tooltips_and_menus_are_not_reported_as_dialogs)
     EXPECT_EQ(widgets.as_json().size(), 1U) << widgets.text;
     EXPECT_TRUE(answer.is_error);
     EXPECT_EQ(answer.text, "No dialog is open.");
+}
+
+TEST_F(mcp_ui_tools_test, widgets_of_owned_dialogs_are_found_once)
+{
+    /**
+     * A non-modal dialog owned by the main window, like the license dialog: its widgets are
+     * children of the main window as well as of a top-level window of their own.
+     */
+    QDialog dialog(&m_window);
+    dialog.setObjectName("owned_dialog");
+    dialog.setWindowTitle("Owned");
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *ok_button = new QPushButton("OK", &dialog);
+    ok_button->setObjectName("dialog_ok_button");
+    layout->addWidget(ok_button);
+    QObject::connect(ok_button, &QPushButton::clicked, &m_window,
+        [this]() { m_window.events.push_back("dialog ok"); });
+    dialog.show();
+
+    const auto [clicked, screenshot, widgets] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = call_tool(client, "click", {{"widget", "dialog_ok_button"}});
+        auto second = call_tool(client, "screenshot", {{"widget", "owned_dialog"}});
+        auto third = call_tool(client, "list_widgets");
+        return std::make_tuple(first, second, third);
+    });
+
+    dialog.hide();
+
+    EXPECT_FALSE(clicked.is_error) << clicked.text;
+    EXPECT_FALSE(screenshot.is_error) << screenshot.text;
+    EXPECT_EQ(m_window.events, (std::vector<std::string>{"dialog ok"}));
+
+    std::vector<std::string> listed_in;
+    for (const auto &window : widgets.as_json())
+    {
+        for (const auto &widget : window["widgets"])
+        {
+            if (widget.value("name", "") == "dialog_ok_button")
+            {
+                listed_in.push_back(window["window"].get<std::string>());
+            }
+        }
+    }
+
+    EXPECT_EQ(listed_in, (std::vector<std::string>{"owned_dialog"})) << widgets.text;
 }
 
 TEST_F(mcp_ui_tools_test, clicks_are_checked_again_when_they_run)
