@@ -9,7 +9,7 @@
 #include <Qt/SocketListItem.h>
 #include <app_logger.h>
 #include <app_settings_storage.h>
-#include <mcp_server.h>
+#include <mcp_server_controller.h>
 #include <mcp_ui_tools.h>
 #include <spdlog/sinks/daily_file_sink.h>
 #include <spdlog/spdlog.h>
@@ -194,8 +194,19 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_activity_notifier = new ui_activity_notifier(this);
     m_device_operations->notifier = m_activity_notifier;
-    m_mcp_server = new mcp_server(this);
-    register_ui_tools(*m_mcp_server, this,
+    m_mcp_server_controller = new mcp_server_controller(
+        []() {
+            const auto &settings = app_settings_storage::instance().get();
+            return mcp_server_settings{settings.is_mcp_server_enabled, settings.mcp_server_port};
+        },
+        [](const mcp_server_settings &changed) {
+            auto &settings = app_settings_storage::instance().get();
+            settings.is_mcp_server_enabled = changed.is_enabled;
+            settings.mcp_server_port = changed.port;
+            app_settings_storage::instance().save();
+        },
+        this);
+    register_ui_tools(m_mcp_server_controller->server(), this,
         ui_access{m_ui->stackedWidget, m_ui->power_strip_enumeration_status_label,
             [this]() {
                 return ui_activity{
@@ -207,7 +218,7 @@ MainWindow::MainWindow(QWidget *parent)
     initialize_settings_page();
     initialize_about_page();
 
-    apply_mcp_server_setting();
+    m_mcp_server_controller->apply();
 
     m_ui->about_new_version_label->hide();
     QObject::connect(m_ui->about_new_version_label, &QLabel::linkActivated, this,
@@ -249,8 +260,8 @@ MainWindow::~MainWindow()
      * @brief stop the MCP server explicitly: as a child object it would otherwise only be
      * destroyed after the logger it logs to has been deinitialized below.
      */
-    delete m_mcp_server;
-    m_mcp_server = nullptr;
+    delete m_mcp_server_controller;
+    m_mcp_server_controller = nullptr;
 
     m_device_pool.clear();
     m_device_pool.waitForDone();
@@ -1122,117 +1133,41 @@ auto MainWindow::initialize_settings_page() -> void
         repopulate_device_list();
     });
 
-    m_ui->settings_mcp_server_checkbox->setChecked(settings.is_mcp_server_enabled);
-    QObject::connect(m_ui->settings_mcp_server_checkbox, &QCheckBox::clicked, [&]() {
-        settings.is_mcp_server_enabled = m_ui->settings_mcp_server_checkbox->isChecked();
-        app_settings_storage::instance().save();
-
-        apply_mcp_server_setting();
-    });
-
-    /**
-     * @brief the port is a plain text field that is validated and applied on Enter only, so a
-     * half-typed number never restarts the server; an invalid value is reported in the status
-     * line and left in the field for correction.
-     */
-    m_ui->settings_mcp_server_port_line_edit->setText(QString::number(settings.mcp_server_port));
-    QObject::connect(m_ui->settings_mcp_server_port_line_edit, &QLineEdit::returnPressed, [&]() {
-        const QString text = m_ui->settings_mcp_server_port_line_edit->text().trimmed();
-
-        bool is_number = false;
-        const int port = text.toInt(&is_number);
-        if (!is_number || port < 1 || port > UINT16_MAX)
-        {
-            SPDLOG_LOGGER_WARN(
-                APP_LOGGER, "Rejected invalid MCP server port '{}'.", text.toStdString());
-            set_mcp_server_status(
-                QString("Invalid port '%1': enter a number from 1 to %2.")
-                    .arg(text)
-                    .arg(UINT16_MAX));
-            return;
-        }
-
-        m_ui->settings_mcp_server_port_line_edit->setText(QString::number(port));
-        change_mcp_server_port(static_cast<uint16_t>(port));
-    });
+    initialize_mcp_server_settings();
 }
 
-auto MainWindow::change_mcp_server_port(uint16_t port) -> void
-{
-    auto &settings = app_settings_storage::instance().get();
-
-    if (!m_mcp_server->is_running() || port == settings.mcp_server_port)
-    {
-        /**
-         * No running server to protect: store the port and (re)apply the setting as usual.
-         */
-        if (port != settings.mcp_server_port)
-        {
-            settings.mcp_server_port = port;
-            app_settings_storage::instance().save();
-        }
-
-        apply_mcp_server_setting();
-        return;
-    }
-
-    /**
-     * @brief a running server is only moved if the new port can be opened; otherwise it keeps
-     * serving on the old port, which therefore also stays the stored one.
-     */
-    if (m_mcp_server->start(port))
-    {
-        settings.mcp_server_port = port;
-        app_settings_storage::instance().save();
-
-        set_mcp_server_status("Listening on " + m_mcp_server->endpoint());
-        return;
-    }
-
-    m_ui->settings_mcp_server_port_line_edit->setText(QString::number(settings.mcp_server_port));
-    set_mcp_server_status(QString("Failed to listen on port %1: %2. Still listening on %3.")
-            .arg(port)
-            .arg(m_mcp_server->error_string())
-            .arg(m_mcp_server->endpoint()));
-}
-
-auto MainWindow::apply_mcp_server_setting() -> void
+auto MainWindow::initialize_mcp_server_settings() -> void
 {
     const auto &settings = app_settings_storage::instance().get();
 
-    if (!settings.is_mcp_server_enabled)
-    {
-        m_mcp_server->stop();
-        set_mcp_server_status("Disabled");
-        return;
-    }
+    m_ui->settings_mcp_server_checkbox->setChecked(settings.is_mcp_server_enabled);
+    QObject::connect(m_ui->settings_mcp_server_checkbox, &QCheckBox::clicked, this,
+        [this](bool is_checked) { m_mcp_server_controller->set_enabled(is_checked); });
 
-    if (m_mcp_server->is_running() && m_mcp_server->port() == settings.mcp_server_port)
-    {
-        /**
-         * Nothing to restart, but refresh the status in case it shows a rejected input.
-         */
-        set_mcp_server_status("Listening on " + m_mcp_server->endpoint());
-        return;
-    }
+    /**
+     * @brief the port is a plain text field that is applied on Enter only, see
+     * mcp_server_controller::submit_port().
+     */
+    m_ui->settings_mcp_server_port_line_edit->setText(QString::number(settings.mcp_server_port));
+    QObject::connect(m_ui->settings_mcp_server_port_line_edit, &QLineEdit::returnPressed, this,
+        [this]() {
+            m_mcp_server_controller->submit_port(
+                m_ui->settings_mcp_server_port_line_edit->text());
+        });
+    QObject::connect(m_mcp_server_controller, &mcp_server_controller::port_changed, this,
+        [this](uint16_t port) {
+            m_ui->settings_mcp_server_port_line_edit->setText(QString::number(port));
+        });
 
-    if (m_mcp_server->start(settings.mcp_server_port))
-    {
-        set_mcp_server_status("Listening on " + m_mcp_server->endpoint());
-    }
-    else
-    {
-        set_mcp_server_status(
-            QString("Failed to listen on port %1: %2")
-                .arg(settings.mcp_server_port)
-                .arg(m_mcp_server->error_string()));
-    }
-}
-
-auto MainWindow::set_mcp_server_status(const QString &status) -> void
-{
-    m_ui->settings_mcp_server_status_label->setText(status);
-    m_ui->settings_mcp_server_status_label->setToolTip(status);
+    /**
+     * @brief the status label is single-line, so the full text is mirrored into its tooltip in
+     * case it is cut off.
+     */
+    QObject::connect(m_mcp_server_controller, &mcp_server_controller::status_changed, this,
+        [this](const QString &status) {
+            m_ui->settings_mcp_server_status_label->setText(status);
+            m_ui->settings_mcp_server_status_label->setToolTip(status);
+        });
 }
 
 auto MainWindow::initialize_about_page() -> void

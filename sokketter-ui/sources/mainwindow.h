@@ -21,7 +21,7 @@ namespace Ui {
 }
 QT_END_NAMESPACE
 
-class mcp_server;
+class mcp_server_controller;
 class ui_activity_notifier;
 
 class MainWindow : public QMainWindow
@@ -120,9 +120,9 @@ private:
     ui_activity_notifier *m_activity_notifier = nullptr;
 
     /**
-     * @brief MCP server for AI-driven UI testing; runs only while enabled in the settings.
+     * @brief runs the MCP server for AI-driven UI testing while it is enabled in the settings.
      */
-    mcp_server *m_mcp_server = nullptr;
+    mcp_server_controller *m_mcp_server_controller = nullptr;
 
     /**
      * @brief to be called whenever the enumeration generations or the pending device operations
@@ -161,22 +161,9 @@ private:
     auto initialize_about_page() -> void;
 
     /**
-     * @brief starts or stops the MCP server according to the settings and shows its status on
-     * the settings page.
+     * @brief connects the MCP server settings to its controller.
      */
-    auto apply_mcp_server_setting() -> void;
-
-    /**
-     * @brief moves the MCP server to a new port; a running server keeps its old port (and the
-     * stored setting is left unchanged) if the new one cannot be opened.
-     */
-    auto change_mcp_server_port(uint16_t port) -> void;
-
-    /**
-     * @brief shows an MCP server status on the settings page; the label is single-line, so the
-     * full text is mirrored into its tooltip in case it is cut off.
-     */
-    auto set_mcp_server_status(const QString &status) -> void;
+    auto initialize_mcp_server_settings() -> void;
 
     auto connect_socket_list_on_click() -> void;
 

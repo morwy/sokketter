@@ -12,6 +12,8 @@ set(THIRD_PARTY ${PROJECT_ROOT_PATH}/third-party)
 set(TESTED_FILES
     ${UI_SOURCES}/mcp_server.h
     ${UI_SOURCES}/mcp_server.cpp
+    ${UI_SOURCES}/mcp_server_controller.h
+    ${UI_SOURCES}/mcp_server_controller.cpp
     ${UI_SOURCES}/mcp_ui_tools.h
     ${UI_SOURCES}/mcp_ui_tools.cpp
     ${UI_SOURCES}/mcp_ui_actions.h
