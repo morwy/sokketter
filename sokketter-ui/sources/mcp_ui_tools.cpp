@@ -1355,6 +1355,16 @@ namespace {
                 MAX_WAIT_TIMEOUT_MSEC);
         const bool include_settings = arguments.value("include_settings", false);
 
+        /**
+         * @brief a device enumeration searches the network and can take long; after a socket
+         * toggle, only the device operations matter.
+         */
+        const bool is_enumeration_ignored = arguments.value("ignore_enumeration", false);
+        const auto is_busy = [is_enumeration_ignored](const ui_activity &activity) {
+            return is_enumeration_ignored ? activity.pending_device_operations > 0
+                                          : activity.is_busy();
+        };
+
         struct wait_state
         {
             QElapsedTimer elapsed;
@@ -1367,10 +1377,10 @@ namespace {
         auto *timer = new QTimer(main_window);
         timer->setInterval(IDLE_POLL_INTERVAL);
 
-        const auto poll = [main_window, access, complete, timeout_msec, include_settings, state,
-                              timer]() {
+        const auto poll = [main_window, access, complete, timeout_msec, include_settings, is_busy,
+                              state, timer]() {
             const auto current = access.activity();
-            state->idle_polls = current.is_busy() ? 0 : state->idle_polls + 1;
+            state->idle_polls = is_busy(current) ? 0 : state->idle_polls + 1;
 
             const auto waited_msec = state->elapsed.elapsed();
             if (state->idle_polls >= IDLE_STABLE_POLLS)
@@ -1387,7 +1397,7 @@ namespace {
             /**
              * An idle application still gets its stability poll, also with a timeout of 0.
              */
-            if (waited_msec >= timeout_msec && current.is_busy())
+            if (waited_msec >= timeout_msec && is_busy(current))
             {
                 timer->stop();
                 timer->deleteLater();
@@ -1572,6 +1582,12 @@ auto register_ui_tools(mcp_server &server, QMainWindow *main_window, ui_access a
                 {{"timeout_ms",
                      {{"type", "integer"}, {"minimum", 0}, {"maximum", MAX_WAIT_TIMEOUT_MSEC},
                          {"description", "How long to wait at most, default 10000."}}},
+                    {"ignore_enumeration",
+                        {{"type", "boolean"},
+                            {"description",
+                                "Wait for device operations only, not for a device enumeration "
+                                "(a network search can take long), e.g. after toggling a "
+                                "socket; default false. The returned state still reports it."}}},
                     {"include_settings", include_settings_schema}}}},
         nullptr, [main_window, access](const json &arguments, mcp_completion complete) {
             wait_for_idle_tool(main_window, access, arguments, complete);

@@ -625,3 +625,25 @@ TEST_F(mcp_ui_tools_test, screenshots_are_pngs_of_the_requested_size)
     ASSERT_FALSE(shrunk.is_error) << shrunk.text;
     EXPECT_EQ(png_width(shrunk), 200);
 }
+
+TEST_F(mcp_ui_tools_test, wait_for_idle_can_ignore_a_running_enumeration)
+{
+    m_window.activity = {true, 1};
+    QTimer::singleShot(200, &m_window, [this]() { m_window.activity = {true, 0}; });
+
+    const auto [waited, with_enumeration] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = call_tool(client, "wait_for_idle", {{"ignore_enumeration", true}});
+        auto second = call_tool(client, "wait_for_idle", {{"timeout_ms", 100}});
+        return std::make_pair(first, second);
+    });
+
+    /**
+     * Done once the device operation ended, while the enumeration still runs and is reported.
+     */
+    ASSERT_FALSE(waited.is_error) << waited.text;
+    EXPECT_TRUE(waited.as_json()["idle"].get<bool>());
+    EXPECT_TRUE(waited.as_json()["state"]["activity"]["enumerating"].get<bool>());
+    EXPECT_EQ(waited.as_json()["state"]["activity"]["device_operations"], 0);
+    EXPECT_TRUE(with_enumeration.is_error);
+}
