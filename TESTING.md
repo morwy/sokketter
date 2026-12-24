@@ -72,7 +72,7 @@ claude mcp add --transport http sokketter http://127.0.0.1:48765/mcp
 | `click`         | Clicks a widget by object name, a list row (`list` + `row`, or `list` + `id` for a device), or a widget inside a row. |
 | `set_text`      | Types into a text field, optionally pressing Enter (`submit`).                                            |
 | `answer_dialog` | Clicks a button of the open dialog by its text (e.g. `Yes` / `No`).                                       |
-| `screenshot`    | PNG of the main window, the open modal dialog or a named widget.                                          |
+| `screenshot`    | PNG of the main window, the open modal dialog or a named widget, at logical size; `max_width` shrinks it, `native_resolution` keeps physical pixels. |
 
 Actions run on the UI event loop and device I/O happens in the background, so call `wait_for_idle`
 after an action to get the resulting state. Combine with fake devices to test without hardware: set

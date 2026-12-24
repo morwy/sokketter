@@ -14,6 +14,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QElapsedTimer>
+#include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -1262,6 +1263,8 @@ namespace {
         return json_content(windows);
     }
 
+    constexpr int MIN_SCREENSHOT_WIDTH = 32;
+
     auto screenshot_tool(QMainWindow *main_window, const json &arguments) -> json
     {
         QWidget *widget = nullptr;
@@ -1283,13 +1286,40 @@ namespace {
          * background its ancestors paint (e.g. the dark theme), which misrepresents the screen.
          */
         auto *window = widget->window();
-        const QPixmap pixmap =
-            window->grab(QRect(widget->mapTo(window, QPoint(0, 0)), widget->size()));
+        QImage image =
+            window->grab(QRect(widget->mapTo(window, QPoint(0, 0)), widget->size())).toImage();
+        const QSize captured_size = image.size();
+
+        /**
+         * @brief the grab has the screen's physical pixels: with display scaling of 200% that is
+         * four times the pixels of the logical size, which adds nothing for reading the UI but
+         * costs the model a lot. Logical size is the default; max_width shrinks further.
+         */
+        QSize size = arguments.value("native_resolution", false) ? captured_size : widget->size();
+        if (const auto max_width = optional_int(arguments, "max_width"); max_width.has_value())
+        {
+            if (max_width.value() < MIN_SCREENSHOT_WIDTH)
+            {
+                throw mcp_tool_error(
+                    "'max_width' must be at least " + std::to_string(MIN_SCREENSHOT_WIDTH) + ".");
+            }
+
+            if (size.width() > max_width.value())
+            {
+                size = QSize(max_width.value(),
+                    std::max(1, size.height() * max_width.value() / size.width()));
+            }
+        }
+
+        if (size != captured_size)
+        {
+            image = image.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        }
 
         QByteArray png;
         QBuffer buffer(&png);
         buffer.open(QIODevice::WriteOnly);
-        if (!pixmap.save(&buffer, "PNG"))
+        if (!image.save(&buffer, "PNG"))
         {
             throw mcp_tool_error("Failed encoding the screenshot.");
         }
@@ -1302,9 +1332,10 @@ namespace {
 
         return json::array({
             {{"type", "image"}, {"data", png.toBase64().toStdString()}, {"mimeType", "image/png"}},
-            text_content("Screenshot of '" + to_std(label) + "', " +
-                         std::to_string(pixmap.width()) + "x" + std::to_string(pixmap.height()) +
-                         " px."),
+            text_content("Screenshot of '" + to_std(label) + "', " + std::to_string(image.width()) +
+                         "x" + std::to_string(image.height()) + " px (captured at " +
+                         std::to_string(captured_size.width()) + "x" +
+                         std::to_string(captured_size.height()) + ")."),
         });
     }
 
@@ -1421,10 +1452,18 @@ auto register_ui_tools(
 
     server.register_tool({"screenshot",
         "Takes a PNG screenshot of the main window (or of the open modal dialog, or of a named "
-        "widget).",
+        "widget), at the window's logical size regardless of display scaling.",
         {{"type", "object"},
             {"properties",
                 {{"widget", {{"type", "string"},
-                                {"description", "Object name of the widget to capture."}}}}}},
+                                {"description", "Object name of the widget to capture."}}},
+                    {"max_width",
+                        {{"type", "integer"}, {"minimum", MIN_SCREENSHOT_WIDTH},
+                            {"description", "Scales the image down to at most this width, "
+                                            "keeping the aspect ratio."}}},
+                    {"native_resolution",
+                        {{"type", "boolean"},
+                            {"description", "Keep the screen's physical pixels (larger on "
+                                            "scaled displays), default false."}}}}}},
         bind(screenshot_tool)});
 }
