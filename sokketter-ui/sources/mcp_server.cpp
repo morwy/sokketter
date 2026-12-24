@@ -667,6 +667,8 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
     const auto content_type = request.headers.find("content-type");
     if (content_type == request.headers.end() || !is_json_content_type(content_type->second))
     {
+        SPDLOG_LOGGER_WARN(APP_LOGGER, "MCP server rejected a request with Content-Type '{}'.",
+            content_type != request.headers.end() ? content_type->second.toStdString() : "");
         send_response(socket, 415, "Unsupported Media Type", "text/plain",
             "Content-Type must be application/json.", keep_alive);
         return;

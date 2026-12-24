@@ -877,6 +877,51 @@ namespace {
     }
 
     /**
+     * @brief what an action acts on, for the log. Rows are named by what they show, as their
+     * position means nothing afterwards, and a socket by its device too: its click switches mains
+     * power, which the application does not log itself. Action log lines are flushed right
+     * away, so that they survive a crash or a killed process.
+     */
+    auto log_subject(const target &resolved) -> std::string
+    {
+        std::string row_subject;
+        if (resolved.list != nullptr)
+        {
+            auto *row_widget = resolved.list->itemWidget(resolved.list->item(resolved.row));
+            if (const auto *power_strip = qobject_cast<PowerStripListItem *>(row_widget))
+            {
+                const auto &configuration = power_strip->configuration();
+                row_subject = "power strip '" + configuration.name + "' (" + configuration.id + ")";
+            }
+            else if (const auto *socket = qobject_cast<SocketListItem *>(row_widget))
+            {
+                const auto &configuration = socket->power_strip_configuration();
+                row_subject = "socket " + std::to_string(socket->socket_index() + 1) + " '" +
+                              socket->socket_configuration().name + "' of power strip '" +
+                              configuration.name + "' (" + configuration.id + ")";
+            }
+            else
+            {
+                row_subject = "row " + std::to_string(resolved.row) + " of '" +
+                              to_std(resolved.list->objectName()) + "'";
+            }
+        }
+
+        if (resolved.is_row())
+        {
+            return row_subject;
+        }
+
+        auto subject = "'" + to_std(resolved.widget->objectName()) + "'";
+        if (!row_subject.empty())
+        {
+            subject += " in " + row_subject;
+        }
+
+        return subject;
+    }
+
+    /**
      * @brief delivers a left-button click (or double click) as real mouse events, the same way the
      * platform would, so that every handler (e.g. ClickableLabel's press handler or the list's
      * itemClicked) reacts exactly like for a user.
@@ -1026,6 +1071,8 @@ namespace {
                 }
                 catch (const mcp_tool_error &error)
                 {
+                    SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP click was not performed: {}", error.what());
+                    APP_LOGGER->flush();
                     complete([message = std::string(error.what())]() -> json {
                         throw mcp_tool_error("The click was not performed: " + message);
                     });
@@ -1061,6 +1108,9 @@ namespace {
                     });
                 });
 
+                SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP {} {}.",
+                    is_double_click ? "double-clicked" : "clicked", log_subject(current));
+                APP_LOGGER->flush();
                 perform_click(current, is_double_click);
             });
     }
@@ -1096,6 +1146,14 @@ namespace {
         line_edit->insert(QString::fromStdString(arguments["text"].get<std::string>()));
 
         const bool is_submitted = arguments.value("submit", false);
+
+        /**
+         * @attention the text is not logged: it may be a device password.
+         */
+        SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP replaced the text of {}{}.", log_subject(resolved),
+            is_submitted ? " and pressed Enter" : "");
+        APP_LOGGER->flush();
+
         if (is_submitted)
         {
             QPointer<QLineEdit> guard(line_edit);
@@ -1169,12 +1227,16 @@ namespace {
                 }
 
                 QPointer<QAbstractButton> guard(button);
-                defer(main_window, [guard]() {
-                    if (guard != nullptr)
-                    {
-                        guard->click();
-                    }
-                });
+                defer(main_window,
+                    [guard, log = "MCP answered dialog '" + to_std(dialog->windowTitle()) +
+                                  "' with '" + to_std(text) + "'."]() {
+                        if (guard != nullptr)
+                        {
+                            SPDLOG_LOGGER_INFO(APP_LOGGER, "{}", log);
+                            APP_LOGGER->flush();
+                            guard->click();
+                        }
+                    });
 
                 return json::array({text_content("Clicked '" + to_std(text) + "' in dialog '" +
                                                  to_std(dialog->windowTitle()) + "'.")});

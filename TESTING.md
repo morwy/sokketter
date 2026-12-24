@@ -58,7 +58,9 @@ and the port is persisted as `mcp_server_port`.
 The server listens on the loopback interface only, has no authentication, accepts only
 `Content-Type: application/json` and rejects requests whose `Origin` header is not its own
 (`http://127.0.0.1:<port>`, `http://localhost:<port>` or `http://[::1]:<port>`), so that web pages,
-also ones served locally, cannot drive it. Leave it disabled outside of test sessions: whoever can
+also ones served locally, cannot drive it. The actions it performs (clicks, with the device and
+socket they switch; text replaced, without the text; dialog answers) and rejected requests are
+logged at info level. Leave it disabled outside of test sessions: whoever can
 reach it can switch the mains power of connected sockets.
 
 Register it with an MCP client, e.g. Claude Code:
