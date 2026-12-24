@@ -93,19 +93,34 @@ auto mcp_server::register_tool(mcp_tool tool) -> void
 
 auto mcp_server::start(uint16_t port) -> bool
 {
-    stop();
-
     /**
-     * @brief loopback only: the server grants full control over the UI (and thereby over the
-     * mains power of connected sockets) without any authentication.
+     * @brief open the new listener before touching the current one: if the port cannot be
+     * opened (e.g. it is taken), a running server keeps serving on its old port instead of
+     * leaving the client without any way back.
+     *
+     * Loopback only: the server grants full control over the UI (and thereby over the mains
+     * power of connected sockets) without any authentication.
      */
-    if (!m_server->listen(QHostAddress::LocalHost, port))
+    auto *server = new QTcpServer(this);
+    if (!server->listen(QHostAddress::LocalHost, port))
     {
-        m_error = m_server->errorString();
+        m_error = server->errorString();
+        delete server;
+
         SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed starting the MCP server on port {}: {}", port,
             m_error.toStdString());
         return false;
     }
+
+    stop();
+
+    /**
+     * Accepted connections are re-parented to this object (see on_new_connection()), so
+     * deleting the old listener does not cut off responses still being flushed by stop().
+     */
+    delete m_server;
+    m_server = server;
+    QObject::connect(m_server, &QTcpServer::newConnection, this, &mcp_server::on_new_connection);
 
     m_error.clear();
     SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP server is listening on {}.", endpoint().toStdString());
@@ -171,6 +186,11 @@ auto mcp_server::on_new_connection() -> void
             continue;
         }
 
+        /**
+         * The listener is replaced when the port changes; owning the socket here keeps a
+         * connection alive until its pending response is delivered.
+         */
+        socket->setParent(this);
         m_buffers[socket] = {};
 
         QObject::connect(

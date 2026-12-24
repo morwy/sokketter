@@ -98,6 +98,12 @@ private:
     auto apply_mcp_server_setting() -> void;
 
     /**
+     * @brief moves the MCP server to a new port; a running server keeps its old port (and the
+     * stored setting is left unchanged) if the new one cannot be opened.
+     */
+    auto change_mcp_server_port(uint16_t port) -> void;
+
+    /**
      * @brief shows an MCP server status on the settings page; the label is single-line, so the
      * full text is mirrored into its tooltip in case it is cut off.
      */

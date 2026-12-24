@@ -1106,15 +1106,47 @@ auto MainWindow::initialize_settings_page() -> void
         }
 
         m_ui->settings_mcp_server_port_line_edit->setText(QString::number(port));
+        change_mcp_server_port(static_cast<uint16_t>(port));
+    });
+}
 
+auto MainWindow::change_mcp_server_port(uint16_t port) -> void
+{
+    auto &settings = app_settings_storage::instance().get();
+
+    if (!m_mcp_server->is_running() || port == settings.mcp_server_port)
+    {
+        /**
+         * No running server to protect: store the port and (re)apply the setting as usual.
+         */
         if (port != settings.mcp_server_port)
         {
-            settings.mcp_server_port = static_cast<uint16_t>(port);
+            settings.mcp_server_port = port;
             app_settings_storage::instance().save();
         }
 
         apply_mcp_server_setting();
-    });
+        return;
+    }
+
+    /**
+     * @brief a running server is only moved if the new port can be opened; otherwise it keeps
+     * serving on the old port, which therefore also stays the stored one.
+     */
+    if (m_mcp_server->start(port))
+    {
+        settings.mcp_server_port = port;
+        app_settings_storage::instance().save();
+
+        set_mcp_server_status("Listening on " + m_mcp_server->endpoint());
+        return;
+    }
+
+    m_ui->settings_mcp_server_port_line_edit->setText(QString::number(settings.mcp_server_port));
+    set_mcp_server_status(QString("Failed to listen on port %1: %2. Still listening on %3.")
+            .arg(port)
+            .arg(m_mcp_server->error_string())
+            .arg(m_mcp_server->endpoint()));
 }
 
 auto MainWindow::apply_mcp_server_setting() -> void
