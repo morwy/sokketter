@@ -910,11 +910,12 @@ namespace {
         QTimer::singleShot(0, context, std::move(action));
     }
 
-    auto click_tool(QMainWindow *main_window, const json &arguments) -> json
+    /**
+     * @brief the checks a click must pass, as a user's click would; run when the call arrives and
+     * again right before the click, as other calls may have changed the UI in between.
+     */
+    auto ensure_clickable(const target &resolved) -> void
     {
-        const auto resolved = resolve_target(main_window, arguments);
-        const bool is_double_click = arguments.value("double_click", false);
-
         QWidget *checked_widget = resolved.widget != nullptr ? resolved.widget : resolved.list;
         ensure_reachable(checked_widget);
 
@@ -923,105 +924,145 @@ namespace {
             throw mcp_tool_error("Widget " + target_label(resolved) + " is disabled.");
         }
 
+        if (!resolved.is_row())
+        {
+            return;
+        }
+
+        auto *item = resolved.list->item(resolved.row);
+        if (!item->flags().testFlag(Qt::ItemIsEnabled))
+        {
+            throw mcp_tool_error(target_label(resolved) + " is not clickable.");
+        }
+
+        /**
+         * @brief a row widget is disabled while its action is in progress (a socket is disabled
+         * until the device confirmed the toggle); a further click would queue a second toggle of
+         * real mains power, so it is refused like the row reports itself in get_ui_state.
+         */
+        if (const auto *row_widget = resolved.list->itemWidget(item);
+            row_widget != nullptr && !row_widget->isEnabled())
+        {
+            throw mcp_tool_error(target_label(resolved) +
+                                 " is disabled, an action on it is still in progress; check "
+                                 "get_ui_state until it is enabled again.");
+        }
+    }
+
+    /**
+     * @brief resolves the target of a click again right before it runs. A row given by number
+     * is followed by what it showed when the call arrived: if the list was rebuilt meanwhile, the
+     * click goes to the row now showing the same device or socket instead of whatever moved into
+     * the old position.
+     */
+    auto resolve_again(QMainWindow *main_window, json arguments, const target &original,
+        const QPointer<QListWidget> &original_list) -> target
+    {
+        if (original.identity.has_value() && arguments.contains("row"))
+        {
+            const auto row =
+                original_list != nullptr ? find_row(original_list, original.identity.value()) : -1;
+            if (row < 0)
+            {
+                throw mcp_tool_error(
+                    "The row showing " + original.identity.value() + " is no longer listed.");
+            }
+
+            arguments["row"] = row;
+        }
+
+        return resolve_target(main_window, arguments);
+    }
+
+    auto perform_click(const target &resolved, bool is_double_click) -> void
+    {
         if (resolved.is_row())
         {
             auto *item = resolved.list->item(resolved.row);
-            if (!item->flags().testFlag(Qt::ItemIsEnabled))
-            {
-                throw mcp_tool_error(target_label(resolved) + " is not clickable.");
-            }
-
-            /**
-             * @brief a row widget is disabled while its action is in progress (a socket is
-             * disabled until the device confirmed the toggle); a further click would queue a
-             * second toggle of real mains power, so it is refused like the row reports itself
-             * in get_ui_state.
-             */
-            if (const auto *row_widget = resolved.list->itemWidget(item);
-                row_widget != nullptr && !row_widget->isEnabled())
-            {
-                throw mcp_tool_error(target_label(resolved) +
-                                     " is disabled, an action on it is still in progress; check "
-                                     "get_ui_state until it is enabled again.");
-            }
-
-            QPointer<QListWidget> list(resolved.list);
-            defer(resolved.list, [list, row = resolved.row, identity = resolved.identity,
-                                     is_double_click]() mutable {
-                if (list == nullptr)
-                {
-                    return;
-                }
-
-                /**
-                 * The list may have been rebuilt since the call: the click goes to the row that
-                 * now shows the same device or socket, or is dropped if none does, instead of
-                 * hitting whatever moved into the old position.
-                 */
-                if (identity.has_value())
-                {
-                    row = find_row(list, identity.value());
-                    if (row < 0)
-                    {
-                        SPDLOG_LOGGER_WARN(APP_LOGGER,
-                            "MCP click on {} dropped, it is no longer listed.", identity.value());
-                        return;
-                    }
-                }
-
-                if (list->item(row) == nullptr)
-                {
-                    return;
-                }
-
-                auto *list_item = list->item(row);
-
-                /**
-                 * Re-check at dispatch: clicks that arrived together pass the check above before
-                 * the first one ran and disabled the row.
-                 */
-                if (const auto *row_widget = list->itemWidget(list_item);
-                    row_widget != nullptr && !row_widget->isEnabled())
-                {
-                    SPDLOG_LOGGER_WARN(APP_LOGGER,
-                        "MCP click on row {} dropped, an action on it is still in progress.", row);
-                    return;
-                }
-
-                list->scrollToItem(list_item);
-                send_mouse_click(
-                    list->viewport(), list->visualItemRect(list_item).center(), is_double_click);
-            });
+            resolved.list->scrollToItem(item);
+            send_mouse_click(resolved.list->viewport(),
+                resolved.list->visualItemRect(item).center(), is_double_click);
+            return;
         }
-        else if (auto *button = qobject_cast<QAbstractButton *>(resolved.widget))
+
+        if (auto *button = qobject_cast<QAbstractButton *>(resolved.widget))
         {
             /**
              * QAbstractButton::click() emits pressed/released/clicked/toggled like a user click,
              * without depending on where exactly the (possibly stretched) button reacts to the
              * mouse.
              */
-            QPointer<QAbstractButton> guard(button);
-            defer(button, [guard]() {
-                if (guard != nullptr)
-                {
-                    guard->click();
-                }
-            });
-        }
-        else
-        {
-            QPointer<QWidget> guard(resolved.widget);
-            defer(resolved.widget, [guard, is_double_click]() {
-                if (guard != nullptr)
-                {
-                    send_mouse_click(guard, guard->rect().center(), is_double_click);
-                }
-            });
+            button->click();
+            return;
         }
 
-        return json::array({text_content(
-            std::string(is_double_click ? "Double-clicked " : "Clicked ") + target_label(resolved) +
-            ". The click runs on the UI event loop; call wait_for_idle to observe the result.")});
+        send_mouse_click(resolved.widget, resolved.widget->rect().center(), is_double_click);
+    }
+
+    /**
+     * @brief clicks on the next event loop iteration and answers once the click ran.
+     *
+     * The checks run again right before the click: calls that arrive together (pipelined, or
+     * from several connections) all pass the first check before any of them ran, and the first
+     * one may open a dialog or switch the page. The answer is queued before the click, because
+     * a click that opens a modal dialog only returns once the dialog is closed; the dialog's own
+     * event loop sends the answer meanwhile.
+     */
+    auto click_tool(QMainWindow *main_window, const json &arguments, const mcp_completion &complete)
+        -> void
+    {
+        const auto resolved = resolve_target(main_window, arguments);
+        const bool is_double_click = arguments.value("double_click", false);
+        ensure_clickable(resolved);
+
+        const QPointer<QListWidget> original_list(resolved.list);
+        defer(main_window,
+            [main_window, arguments, resolved, original_list, is_double_click, complete]() {
+                target current;
+                try
+                {
+                    current = resolve_again(main_window, arguments, resolved, original_list);
+                    ensure_clickable(current);
+                }
+                catch (const mcp_tool_error &error)
+                {
+                    complete([message = std::string(error.what())]() -> json {
+                        throw mcp_tool_error("The click was not performed: " + message);
+                    });
+                    return;
+                }
+                catch (...)
+                {
+                    /**
+                     * Runs from a timer: nothing may escape into the event loop.
+                     */
+                    complete([exception = std::current_exception()]() -> json {
+                        std::rethrow_exception(exception);
+                    });
+                    return;
+                }
+
+                const auto label = target_label(current);
+                QTimer::singleShot(0, main_window, [complete, label, is_double_click]() {
+                    complete([&label, is_double_click]() {
+                        auto text = std::string(is_double_click ? "Double-clicked " : "Clicked ") +
+                                    label + ".";
+                        if (auto *modal = QApplication::activeModalWidget())
+                        {
+                            text += " The dialog '" + to_std(modal->windowTitle()) +
+                                    "' is open now; answer it with answer_dialog.";
+                        }
+                        else
+                        {
+                            text += " Call wait_for_idle to observe the result.";
+                        }
+
+                        return json::array({text_content(text)});
+                    });
+                });
+
+                perform_click(current, is_double_click);
+            });
     }
 
     auto set_text_tool(QMainWindow *main_window, const json &arguments) -> json
@@ -1499,8 +1540,14 @@ auto register_ui_tools(mcp_server &server, QMainWindow *main_window, ui_access a
         "Clicks a widget (button, checkbox, radio button, clickable label such as "
         "settings_back_label or power_strip_list_refresh_label) or a list row (open a power "
         "strip, toggle a socket). Give 'widget', or 'list' + 'row', or all three for a widget "
-        "inside a row. Clicking a socket row switches real mains power.",
-        {{"type", "object"}, {"properties", click_properties}}, bind(click_tool)});
+        "inside a row. Answers once the click ran, and tells if it opened a dialog. The checks "
+        "run again right before the click: a click that a dialog, a page change or a running "
+        "action now blocks is not performed and reported as an error. Clicking a socket row "
+        "switches real mains power.",
+        {{"type", "object"}, {"properties", click_properties}}, nullptr,
+        [main_window](const json &arguments, mcp_completion complete) {
+            click_tool(main_window, arguments, complete);
+        }});
 
     auto set_text_properties = target_schema_properties();
     set_text_properties["text"] = {
