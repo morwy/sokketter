@@ -9,6 +9,7 @@
 #include <QTcpSocket>
 #include <QTimer>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <map>
@@ -16,6 +17,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -1051,4 +1053,51 @@ TEST_F(mcp_server_test, pipelined_requests_take_turns_with_other_events)
 
     EXPECT_EQ(responses, (std::vector<std::string>{"first", "second", "third"}));
     EXPECT_EQ(*order, (std::vector<std::string>{"first", "event", "second", "third"}));
+}
+
+TEST_F(mcp_server_test, clients_that_do_not_read_are_not_served_ahead)
+{
+    /**
+     * @brief 1 MiB responses: 40 of them are far beyond the 8 MiB of unsent data a connection
+     * may hold, plus what the operating system buffers.
+     */
+    constexpr int CALLS = 40;
+    auto served = std::make_shared<std::atomic<int>>(0);
+    m_server.register_tool(
+        {"big", "Returns 1 MiB of text.", {{"type", "object"}}, [served](const json &) {
+             ++*served;
+             return text_content(std::string(1024 * 1024, 'x'));
+         }});
+
+    const auto [served_before_reading, received] = run_client([&, port = m_port]() {
+        test_client client(port);
+        QByteArray requests;
+        for (int index = 0; index < CALLS; ++index)
+        {
+            requests += make_request(make_call(index + 1, "big").dump());
+        }
+        client.send(requests);
+
+        /**
+         * The main thread keeps serving meanwhile, as far as the server lets it.
+         */
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        const int before = served->load();
+
+        int count = 0;
+        for (int index = 0; index < CALLS; ++index)
+        {
+            const auto response = client.read();
+            if (response.has_value() && response->body.size() > 1024 * 1024)
+            {
+                ++count;
+            }
+        }
+
+        return std::make_pair(before, count);
+    });
+
+    EXPECT_LT(served_before_reading, CALLS);
+    EXPECT_EQ(received, CALLS);
+    EXPECT_EQ(served->load(), CALLS);
 }

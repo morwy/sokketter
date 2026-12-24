@@ -55,6 +55,14 @@ namespace {
      */
     constexpr size_t MAX_BATCH_SIZE = 16;
 
+    /**
+     * @brief upper bound of response data a connection may have waiting to be sent. Beyond it no
+     * further request of the connection is served until the client has read some, so that a
+     * client pipelining requests without reading the responses cannot grow memory without bound.
+     * Well above a single response (a screenshot at native resolution is a few MiB at most).
+     */
+    constexpr qint64 MAX_PENDING_OUTPUT = 8 * 1024 * 1024;
+
     constexpr auto MCP_PATH = "/mcp";
 
     /**
@@ -423,6 +431,17 @@ auto mcp_server::on_new_connection(QTcpServer *listener) -> void
         idle_timer->setInterval(IDLE_TIMEOUT);
         QObject::connect(idle_timer, &QTimer::timeout, socket, [socket]() {
             SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server closes an idle connection.");
+
+            /**
+             * A graceful close waits until all pending data was written, which never happens for
+             * a client that stopped reading; its unsent responses would be held forever.
+             */
+            if (socket->bytesToWrite() > 0)
+            {
+                socket->abort();
+                return;
+            }
+
             socket->disconnectFromHost();
         });
         idle_timer->start();
@@ -431,6 +450,8 @@ auto mcp_server::on_new_connection(QTcpServer *listener) -> void
 
         QObject::connect(
             socket, &QTcpSocket::readyRead, this, [this, socket]() { on_ready_read(socket); });
+        QObject::connect(socket, &QTcpSocket::bytesWritten, this,
+            [this, socket]() { on_bytes_written(socket); });
         QObject::connect(socket, &QTcpSocket::disconnected, this, [this, socket]() {
             m_connections.erase(socket);
             socket->deleteLater();
@@ -449,7 +470,7 @@ auto mcp_server::on_ready_read(QTcpSocket *socket) -> void
     auto &state = connection_it->second;
     state.buffer.append(socket->readAll());
 
-    if (state.is_waiting || state.is_scheduled)
+    if (state.is_waiting || state.is_scheduled || state.is_paused)
     {
         /**
          * Requests pipelined behind a pending asynchronous call, or behind requests not yet
@@ -471,9 +492,34 @@ auto mcp_server::on_ready_read(QTcpSocket *socket) -> void
     }
 
     state.idle_timer->start();
-    if (!state.is_scheduled)
+    if (!state.is_scheduled && !state.is_paused)
     {
         process_buffer(socket);
+    }
+}
+
+auto mcp_server::on_bytes_written(QTcpSocket *socket) -> void
+{
+    const auto connection_it = m_connections.find(socket);
+    if (connection_it == m_connections.end())
+    {
+        return;
+    }
+
+    auto &state = connection_it->second;
+
+    /**
+     * @brief a client reading a large response is active even if it sends nothing meanwhile.
+     */
+    if (!state.is_waiting)
+    {
+        state.idle_timer->start();
+    }
+
+    if (state.is_paused && socket->bytesToWrite() <= MAX_PENDING_OUTPUT)
+    {
+        state.is_paused = false;
+        schedule_processing(socket);
     }
 }
 
@@ -511,6 +557,15 @@ auto mcp_server::process_buffer(QTcpSocket *socket) -> void
     if (connection_it == m_connections.end() || connection_it->second.is_waiting ||
         socket->state() != QAbstractSocket::ConnectedState)
     {
+        return;
+    }
+
+    if (socket->bytesToWrite() > MAX_PENDING_OUTPUT)
+    {
+        /**
+         * Resumed by on_bytes_written() once the client has read enough.
+         */
+        connection_it->second.is_paused = true;
         return;
     }
 

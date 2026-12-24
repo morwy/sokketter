@@ -144,6 +144,12 @@ private:
          * iteration (see schedule_processing()).
          */
         bool is_scheduled = false;
+
+        /**
+         * @brief serving is paused until the client has read enough of the responses sent so
+         * far (see MAX_PENDING_OUTPUT).
+         */
+        bool is_paused = false;
     };
 
     std::map<QTcpSocket *, connection> m_connections;
@@ -158,6 +164,7 @@ private:
 
     auto on_new_connection(QTcpServer *listener) -> void;
     auto on_ready_read(QTcpSocket *socket) -> void;
+    auto on_bytes_written(QTcpSocket *socket) -> void;
 
     /**
      * @brief serves the next complete request buffered for the connection, unless it waits for an
