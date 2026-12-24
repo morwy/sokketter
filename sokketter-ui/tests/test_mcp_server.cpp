@@ -727,3 +727,76 @@ TEST_F(mcp_server_test, unsupported_protocol_versions_are_refused)
     EXPECT_EQ(unsupported->status, 400);
     EXPECT_EQ(unsupported->as_json()["error"]["code"], -32600);
 }
+
+TEST_F(mcp_server_test, empty_batches_are_invalid_requests)
+{
+    const auto response =
+        run_client([port = m_port]() { return test_client(port).call(json::array()); });
+
+    ASSERT_TRUE(response.is_object()) << response.dump();
+    EXPECT_EQ(response["error"]["code"], -32600);
+    EXPECT_TRUE(response["id"].is_null());
+}
+
+TEST_F(mcp_server_test, request_ids_must_be_strings_or_numbers)
+{
+    const auto responses = run_client([port = m_port]() {
+        test_client client(port);
+        std::vector<json> result;
+        for (const auto &id : {json::object(), json::array(), json(true), json(nullptr)})
+        {
+            result.push_back(client.call(json{{"jsonrpc", "2.0"}, {"id", id}, {"method", "ping"}}));
+        }
+
+        /**
+         * Also on the path of asynchronous tools, which answer later and echo the id then.
+         */
+        result.push_back(client.call(json{{"jsonrpc", "2.0"}, {"id", json::object()},
+            {"method", "tools/call"}, {"params", {{"name", "later"}}}}));
+        return result;
+    });
+
+    for (const auto &response : responses)
+    {
+        EXPECT_EQ(response["error"]["code"], -32600) << response.dump();
+        EXPECT_TRUE(response["id"].is_null()) << response.dump();
+    }
+}
+
+TEST_F(mcp_server_test, errors_echo_usable_request_ids)
+{
+    const auto [string_id, wrong_version] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = client.call(json{{"jsonrpc", "2.0"}, {"id", "abc"}, {"method", "ping"}});
+        auto second = client.call(json{{"jsonrpc", "1.0"}, {"id", 7}, {"method", "ping"}});
+        return std::make_pair(first, second);
+    });
+
+    EXPECT_EQ(string_id["id"], "abc");
+    EXPECT_TRUE(string_id.contains("result"));
+    EXPECT_EQ(wrong_version["id"], 7);
+    EXPECT_EQ(wrong_version["error"]["code"], -32600);
+}
+
+TEST_F(mcp_server_test, notifications_get_no_reply_but_invalid_ones_do)
+{
+    const auto [unknown, invalid] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = client.request(
+            make_request(json{{"jsonrpc", "2.0"}, {"method", "notifications/unknown"}}.dump()));
+
+        /**
+         * JSON-RPC 2.0 answers a request object with a non-string method with Invalid Request
+         * and a null id, also without an id member (see its examples).
+         */
+        auto second = client.request(make_request(json{{"jsonrpc", "2.0"}, {"method", 1}}.dump()));
+        return std::make_pair(first, second);
+    });
+
+    ASSERT_TRUE(unknown.has_value());
+    EXPECT_EQ(unknown->status, 202);
+    EXPECT_TRUE(unknown->body.empty());
+    ASSERT_TRUE(invalid.has_value());
+    EXPECT_EQ(invalid->as_json()["error"]["code"], -32600);
+    EXPECT_TRUE(invalid->as_json()["id"].is_null());
+}

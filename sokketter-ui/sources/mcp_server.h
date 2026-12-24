@@ -194,6 +194,12 @@ private:
     static auto run_tool(const std::string &name, const std::function<nlohmann::json()> &produce)
         -> nlohmann::json;
 
+    /**
+     * @brief a request id must be a string or a number; MCP, unlike JSON-RPC, also rules out
+     * null.
+     */
+    static auto is_valid_request_id(const nlohmann::json &id) -> bool;
+
     static auto is_loopback_host(const QString &host) -> bool;
     static auto is_allowed_origin(const QByteArray &origin) -> bool;
 

@@ -548,7 +548,15 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
             }
         }
 
-        if (!responses.empty())
+        if (message.empty())
+        {
+            /**
+             * JSON-RPC answers an empty batch with a single error rather than an empty array.
+             */
+            response =
+                make_error(nullptr, jsonrpc_code::INVALID_REQUEST, "Batch must not be empty.");
+        }
+        else if (!responses.empty())
         {
             response = std::move(responses);
         }
@@ -585,12 +593,23 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
 
 auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<nlohmann::json>
 {
-    if (!message.is_object() || !message.contains("jsonrpc") || message["jsonrpc"] != "2.0")
+    if (!message.is_object())
     {
         return make_error(nullptr, jsonrpc_code::INVALID_REQUEST, "Invalid JSON-RPC message.");
     }
 
-    const bool is_request = message.contains("id") && message.contains("method");
+    /**
+     * @brief errors echo the id where it is usable, so that the client can match them to its
+     * request; JSON-RPC requires null where it is not.
+     */
+    const bool has_id = message.contains("id");
+    const auto id = has_id && is_valid_request_id(message["id"]) ? message["id"] : nlohmann::json();
+
+    if (!message.contains("jsonrpc") || message["jsonrpc"] != "2.0")
+    {
+        return make_error(id, jsonrpc_code::INVALID_REQUEST, "Invalid JSON-RPC message.");
+    }
+
     if (!message.contains("method"))
     {
         /**
@@ -599,7 +618,13 @@ auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<
         return std::nullopt;
     }
 
-    const auto id = message.value("id", nlohmann::json());
+    if (has_id && id.is_null())
+    {
+        return make_error(
+            nullptr, jsonrpc_code::INVALID_REQUEST, "Request id must be a string or a number.");
+    }
+
+    const bool is_request = has_id;
     if (!message["method"].is_string())
     {
         return make_error(id, jsonrpc_code::INVALID_REQUEST, "Method must be a string.");
@@ -744,8 +769,12 @@ auto mcp_server::try_start_async_call(
     QTcpSocket *socket, const nlohmann::json &message, bool keep_alive) -> bool
 {
     if (!message.is_object() || message.value("jsonrpc", nlohmann::json()) != "2.0" ||
-        message.value("method", nlohmann::json()) != "tools/call" || !message.contains("id"))
+        message.value("method", nlohmann::json()) != "tools/call" || !message.contains("id") ||
+        !is_valid_request_id(message["id"]))
     {
+        /**
+         * Invalid requests are answered with their error by the regular path.
+         */
         return false;
     }
 
@@ -896,6 +925,11 @@ auto mcp_server::is_allowed_origin(const QByteArray &origin) -> bool
 
     const QUrl url(QString::fromLatin1(origin));
     return is_loopback_host(url.host());
+}
+
+auto mcp_server::is_valid_request_id(const nlohmann::json &id) -> bool
+{
+    return id.is_string() || id.is_number();
 }
 
 auto mcp_server::is_loopback_host(const QString &host) -> bool
