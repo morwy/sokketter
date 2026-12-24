@@ -33,6 +33,11 @@ public:
      */
     auto set_state(const bool is_on) const -> void;
 
+    /**
+     * @brief last connectivity state rendered by set_state; empty until the first call.
+     */
+    auto state() const -> std::optional<bool>;
+
 private:
     Ui::PowerStripListItem *m_ui;
     sokketter::power_strip_configuration m_configuration;

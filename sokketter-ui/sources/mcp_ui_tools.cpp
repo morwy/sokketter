@@ -1,0 +1,1044 @@
+#include <mcp_ui_tools.h>
+
+#include <Qt/EmptyPowerStripListItem.h>
+#include <Qt/PowerStripListItem.h>
+#include <Qt/SocketListItem.h>
+#include <app_settings_storage.h>
+#include <mcp_server.h>
+
+#include <QAbstractButton>
+#include <QAbstractSpinBox>
+#include <QApplication>
+#include <QBuffer>
+#include <QComboBox>
+#include <QDialog>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMainWindow>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QPixmap>
+#include <QPointer>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QStackedWidget>
+#include <QTextEdit>
+#include <QTimer>
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace {
+    using nlohmann::json;
+
+    /**
+     * @brief long texts (license browsers) are cut to keep tool results readable.
+     */
+    constexpr int MAX_TEXT_LENGTH = 500;
+
+    auto to_std(const QString &text) -> std::string
+    {
+        return text.toStdString();
+    }
+
+    auto text_content(const std::string &text) -> json
+    {
+        return json{{"type", "text"}, {"text", text}};
+    }
+
+    auto json_content(const json &value) -> json
+    {
+        return json::array(
+            {text_content(value.dump(2, ' ', false, json::error_handler_t::replace))});
+    }
+
+    /**
+     * @brief strips mnemonic ampersands so that "&Yes" matches "Yes".
+     */
+    auto plain_button_text(const QString &text) -> QString
+    {
+        QString result = text;
+        result.remove(QRegularExpression(QStringLiteral("&(?!&)")));
+        return result.trimmed();
+    }
+
+    auto optional_string(const json &arguments, const char *key) -> std::optional<std::string>
+    {
+        if (!arguments.contains(key) || arguments[key].is_null())
+        {
+            return std::nullopt;
+        }
+
+        return arguments[key].get<std::string>();
+    }
+
+    auto optional_int(const json &arguments, const char *key) -> std::optional<int>
+    {
+        if (!arguments.contains(key) || arguments[key].is_null())
+        {
+            return std::nullopt;
+        }
+
+        return arguments[key].get<int>();
+    }
+
+    auto is_internal_widget(const QWidget *widget) -> bool
+    {
+        return widget->objectName().startsWith(QStringLiteral("qt_"));
+    }
+
+    /**
+     * @brief the list widget a widget is hosted in as a row widget, if any.
+     */
+    auto hosting_list(const QWidget *widget) -> QListWidget *
+    {
+        for (auto *parent = widget->parentWidget(); parent != nullptr;
+            parent = parent->parentWidget())
+        {
+            if (auto *list = qobject_cast<QListWidget *>(parent))
+            {
+                return list;
+            }
+        }
+
+        return nullptr;
+    }
+
+    /**
+     * @brief visible top-level windows, the main window first.
+     */
+    auto visible_windows(QMainWindow *main_window) -> std::vector<QWidget *>
+    {
+        std::vector<QWidget *> windows;
+        if (main_window->isVisible())
+        {
+            windows.push_back(main_window);
+        }
+
+        for (auto *widget : QApplication::topLevelWidgets())
+        {
+            if (widget != main_window && widget->isVisible() && widget->isWindow())
+            {
+                windows.push_back(widget);
+            }
+        }
+
+        return windows;
+    }
+
+    /**
+     * @brief text a user would read on the widget; secrets typed into password fields are masked.
+     */
+    auto widget_text(const QWidget *widget) -> std::optional<std::string>
+    {
+        if (const auto *line_edit = qobject_cast<const QLineEdit *>(widget))
+        {
+            if (line_edit->echoMode() != QLineEdit::Normal)
+            {
+                return std::string(static_cast<size_t>(line_edit->text().size()), '*');
+            }
+
+            return to_std(line_edit->text());
+        }
+
+        if (const auto *label = qobject_cast<const QLabel *>(widget))
+        {
+            return to_std(label->text());
+        }
+
+        if (const auto *button = qobject_cast<const QAbstractButton *>(widget))
+        {
+            return to_std(plain_button_text(button->text()));
+        }
+
+        if (const auto *text_edit = qobject_cast<const QTextEdit *>(widget))
+        {
+            auto text = text_edit->toPlainText();
+            if (text.size() > MAX_TEXT_LENGTH)
+            {
+                text = text.left(MAX_TEXT_LENGTH) + QStringLiteral("…");
+            }
+
+            return to_std(text);
+        }
+
+        if (const auto *combo_box = qobject_cast<const QComboBox *>(widget))
+        {
+            return to_std(combo_box->currentText());
+        }
+
+        if (const auto *spin_box = qobject_cast<const QAbstractSpinBox *>(widget))
+        {
+            return to_std(spin_box->text());
+        }
+
+        return std::nullopt;
+    }
+
+    /**
+     * @brief widgets worth reporting to the agent: anything it can read or interact with.
+     */
+    auto is_interesting_widget(const QWidget *widget) -> bool
+    {
+        if (qobject_cast<const QListWidget *>(widget) != nullptr)
+        {
+            return true;
+        }
+
+        if (qobject_cast<const QLabel *>(widget) != nullptr)
+        {
+            /**
+             * Clickable labels act as buttons, plain labels only matter when they show something.
+             */
+            return widget->inherits("ClickableLabel") ||
+                   !qobject_cast<const QLabel *>(widget)->text().isEmpty();
+        }
+
+        return qobject_cast<const QAbstractButton *>(widget) != nullptr ||
+               qobject_cast<const QLineEdit *>(widget) != nullptr ||
+               qobject_cast<const QTextEdit *>(widget) != nullptr ||
+               qobject_cast<const QComboBox *>(widget) != nullptr ||
+               qobject_cast<const QAbstractSpinBox *>(widget) != nullptr;
+    }
+
+    auto describe_row(QListWidget *list, int row) -> json;
+
+    auto describe_widget(QWidget *widget) -> json
+    {
+        json description{{"name", to_std(widget->objectName())},
+            {"class", widget->metaObject()->className()}, {"enabled", widget->isEnabled()}};
+
+        /**
+         * Position within the window (logical pixels), so layout issues can be checked.
+         */
+        const QPoint position = widget->mapTo(widget->window(), QPoint(0, 0));
+        description["geometry"] = {{"x", position.x()}, {"y", position.y()},
+            {"width", widget->width()}, {"height", widget->height()}};
+
+        if (!widget->isVisible())
+        {
+            description["visible"] = false;
+        }
+
+        if (widget->inherits("ClickableLabel"))
+        {
+            description["clickable"] = true;
+        }
+
+        if (const auto text = widget_text(widget); text.has_value())
+        {
+            description["text"] = text.value();
+        }
+
+        if (const auto *button = qobject_cast<const QAbstractButton *>(widget);
+            button != nullptr && button->isCheckable())
+        {
+            description["checked"] = button->isChecked();
+        }
+
+        if (const auto *line_edit = qobject_cast<const QLineEdit *>(widget))
+        {
+            description["read_only"] = line_edit->isReadOnly();
+            if (line_edit->echoMode() != QLineEdit::Normal)
+            {
+                description["password"] = true;
+            }
+
+            if (!line_edit->placeholderText().isEmpty())
+            {
+                description["placeholder"] = to_std(line_edit->placeholderText());
+            }
+        }
+
+        if (!widget->toolTip().isEmpty())
+        {
+            description["tooltip"] = to_std(widget->toolTip());
+        }
+
+        if (auto *list = qobject_cast<QListWidget *>(widget))
+        {
+            auto rows = json::array();
+            for (int row = 0; row < list->count(); ++row)
+            {
+                rows.push_back(describe_row(list, row));
+            }
+
+            description["rows"] = std::move(rows);
+        }
+
+        return description;
+    }
+
+    /**
+     * @brief describes the interesting widgets hosted in a list row (edit forms).
+     */
+    auto describe_row_children(QWidget *row_widget) -> json
+    {
+        auto widgets = json::array();
+        for (auto *child : row_widget->findChildren<QWidget *>())
+        {
+            if (!is_internal_widget(child) && is_interesting_widget(child) && child->isVisible())
+            {
+                widgets.push_back(describe_widget(child));
+            }
+        }
+
+        return widgets;
+    }
+
+    auto describe_row(QListWidget *list, int row) -> json
+    {
+        auto *item = list->item(row);
+        json description{{"row", row}};
+        if (item == nullptr)
+        {
+            return description;
+        }
+
+        description["enabled"] = list->isEnabled() && item->flags().testFlag(Qt::ItemIsEnabled);
+
+        auto *row_widget = list->itemWidget(item);
+        if (row_widget == nullptr)
+        {
+            description["kind"] = "item";
+            description["text"] = to_std(item->text());
+            return description;
+        }
+
+        if (const auto *power_strip = qobject_cast<PowerStripListItem *>(row_widget))
+        {
+            const auto &configuration = power_strip->configuration();
+            description["kind"] = "power_strip";
+            description["id"] = configuration.id;
+            description["name"] = configuration.name;
+            description["description"] = configuration.description;
+            description["type"] = sokketter::power_strip_type_to_string(configuration.type);
+            description["authentication"] = sokketter::power_strip_authentication_type_to_string(
+                configuration.authentication.type);
+
+            const auto state = power_strip->state();
+            description["connected"] = state.has_value() ? json(state.value()) : json(nullptr);
+            return description;
+        }
+
+        if (auto *socket = qobject_cast<SocketListItem *>(row_widget))
+        {
+            const auto &configuration = socket->socket_configuration();
+            description["kind"] = "socket";
+            description["socket_index"] = socket->socket_index();
+            description["name"] = configuration.name;
+            description["description"] = configuration.description;
+            description["configurable_reset_msec"] = configuration.configurable_reset_msec;
+            description["enabled"] = description["enabled"].get<bool>() && socket->isEnabled();
+
+            /**
+             * @brief null until the background state read finished; a socket that is being toggled
+             * is reported disabled.
+             */
+            const auto state = socket->state();
+            description["powered_on"] = state.has_value() ? json(state.value()) : json(nullptr);
+
+            if (const auto *reset_button =
+                    socket->findChild<QPushButton *>(QStringLiteral("configurable_reset_button")))
+            {
+                description["reset_button"] = {
+                    {"visible", reset_button->isVisible()}, {"enabled", reset_button->isEnabled()}};
+            }
+
+            return description;
+        }
+
+        if (qobject_cast<EmptyPowerStripListItem *>(row_widget) != nullptr)
+        {
+            description["kind"] = "placeholder";
+            description["enabled"] = false;
+
+            auto texts = json::array();
+            for (const auto *label : row_widget->findChildren<QLabel *>())
+            {
+                if (!label->text().isEmpty())
+                {
+                    texts.push_back(to_std(label->text()));
+                }
+            }
+
+            description["text"] = std::move(texts);
+            return description;
+        }
+
+        description["kind"] = row_widget->metaObject()->className();
+        description["widgets"] = describe_row_children(row_widget);
+        return description;
+    }
+
+    auto describe_dialog(QWidget *window) -> json
+    {
+        json description{{"name", to_std(window->objectName())},
+            {"class", window->metaObject()->className()}, {"title", to_std(window->windowTitle())},
+            {"modal", window->isModal()}};
+
+        auto buttons = json::array();
+        if (auto *message_box = qobject_cast<QMessageBox *>(window))
+        {
+            description["text"] = to_std(message_box->text());
+            if (!message_box->informativeText().isEmpty())
+            {
+                description["informative_text"] = to_std(message_box->informativeText());
+            }
+
+            for (auto *button : message_box->buttons())
+            {
+                buttons.push_back(to_std(plain_button_text(button->text())));
+            }
+        }
+        else
+        {
+            for (auto *button : window->findChildren<QAbstractButton *>())
+            {
+                if (button->isVisible() && !button->text().isEmpty())
+                {
+                    buttons.push_back(to_std(plain_button_text(button->text())));
+                }
+            }
+        }
+
+        description["buttons"] = std::move(buttons);
+        return description;
+    }
+
+    /**
+     * @brief a modal dialog blocks input to every other window, so the tools refuse to act behind
+     * it just like a real user could not.
+     */
+    auto ensure_reachable(const QWidget *widget) -> void
+    {
+        auto *modal = QApplication::activeModalWidget();
+        if (modal == nullptr)
+        {
+            return;
+        }
+
+        if (widget->window() != modal)
+        {
+            throw mcp_tool_error(
+                "A modal dialog ('" + to_std(modal->windowTitle()) +
+                "') is open and blocks the rest of the UI; use answer_dialog first.");
+        }
+    }
+
+    auto current_page_name(QMainWindow *main_window) -> std::string
+    {
+        const auto *stacked_widget =
+            main_window->findChild<QStackedWidget *>(QStringLiteral("stackedWidget"));
+        if (stacked_widget == nullptr || stacked_widget->currentWidget() == nullptr)
+        {
+            return {};
+        }
+
+        return to_std(stacked_widget->currentWidget()->objectName());
+    }
+
+    /**
+     * @brief finds a uniquely named widget across all windows, excluding widgets hosted in list
+     * rows (those are addressed with list + row).
+     */
+    auto find_named_widget(QMainWindow *main_window, const std::string &name) -> QWidget *
+    {
+        const auto object_name = QString::fromStdString(name);
+
+        std::vector<QWidget *> visible_matches;
+        bool has_hidden_match = false;
+
+        for (auto *window : QApplication::topLevelWidgets())
+        {
+            auto candidates = window->findChildren<QWidget *>(object_name);
+            if (window->objectName() == object_name)
+            {
+                candidates.prepend(window);
+            }
+
+            for (auto *candidate : candidates)
+            {
+                if (hosting_list(candidate) != nullptr)
+                {
+                    continue;
+                }
+
+                if (candidate->isVisible())
+                {
+                    visible_matches.push_back(candidate);
+                }
+                else
+                {
+                    has_hidden_match = true;
+                }
+            }
+        }
+
+        if (visible_matches.size() == 1)
+        {
+            return visible_matches.front();
+        }
+
+        if (visible_matches.size() > 1)
+        {
+            throw mcp_tool_error("Widget name '" + name + "' is ambiguous.");
+        }
+
+        if (has_hidden_match)
+        {
+            throw mcp_tool_error("Widget '" + name +
+                                 "' exists but is not visible (current page: '" +
+                                 current_page_name(main_window) + "').");
+        }
+
+        throw mcp_tool_error("No widget named '" + name + "'; use list_widgets to see the names.");
+    }
+
+    /**
+     * @brief what a tool call addresses: a named widget, a list row or a named widget inside a row.
+     */
+    struct target
+    {
+        QWidget *widget = nullptr;
+        QListWidget *list = nullptr;
+        int row = -1;
+
+        [[nodiscard]] auto is_row() const -> bool
+        {
+            return list != nullptr && widget == nullptr;
+        }
+    };
+
+    auto resolve_target(QMainWindow *main_window, const json &arguments) -> target
+    {
+        const auto widget_name = optional_string(arguments, "widget");
+        const auto list_name = optional_string(arguments, "list");
+        const auto row = optional_int(arguments, "row");
+
+        if (list_name.has_value() != row.has_value())
+        {
+            throw mcp_tool_error("'list' and 'row' must be given together.");
+        }
+
+        if (!list_name.has_value())
+        {
+            if (!widget_name.has_value())
+            {
+                throw mcp_tool_error("Either 'widget' or 'list' + 'row' must be given.");
+            }
+
+            return target{find_named_widget(main_window, widget_name.value())};
+        }
+
+        auto *list = qobject_cast<QListWidget *>(find_named_widget(main_window, list_name.value()));
+        if (list == nullptr)
+        {
+            throw mcp_tool_error("Widget '" + list_name.value() + "' is not a list.");
+        }
+
+        if (row.value() < 0 || row.value() >= list->count())
+        {
+            throw mcp_tool_error("Row " + std::to_string(row.value()) + " is out of range, list '" +
+                                 list_name.value() + "' has " + std::to_string(list->count()) +
+                                 " rows.");
+        }
+
+        target result{nullptr, list, row.value()};
+        if (!widget_name.has_value())
+        {
+            return result;
+        }
+
+        auto *row_widget = list->itemWidget(list->item(row.value()));
+        QWidget *child = row_widget != nullptr ? row_widget->findChild<QWidget *>(
+                                                     QString::fromStdString(widget_name.value()))
+                                               : nullptr;
+        if (child == nullptr)
+        {
+            throw mcp_tool_error("Row " + std::to_string(row.value()) + " has no widget named '" +
+                                 widget_name.value() + "'.");
+        }
+
+        if (!child->isVisible())
+        {
+            throw mcp_tool_error("Widget '" + widget_name.value() + "' in row " +
+                                 std::to_string(row.value()) + " is not visible.");
+        }
+
+        result.widget = child;
+        return result;
+    }
+
+    auto target_label(const target &resolved) -> std::string
+    {
+        if (resolved.is_row())
+        {
+            return "row " + std::to_string(resolved.row) + " of '" +
+                   to_std(resolved.list->objectName()) + "'";
+        }
+
+        auto label = "'" + to_std(resolved.widget->objectName()) + "'";
+        if (resolved.list != nullptr)
+        {
+            label += " in row " + std::to_string(resolved.row) + " of '" +
+                     to_std(resolved.list->objectName()) + "'";
+        }
+
+        return label;
+    }
+
+    /**
+     * @brief delivers a left-button click (or double click) as real mouse events, the same way the
+     * platform would, so that every handler (e.g. ClickableLabel's press handler or the list's
+     * itemClicked) reacts exactly like for a user.
+     */
+    auto send_mouse_click(QWidget *receiver, const QPoint &position, bool is_double_click) -> void
+    {
+        const QPointF local(position);
+        const QPointF global(receiver->mapToGlobal(position));
+
+        auto send = [&](QEvent::Type type, Qt::MouseButtons buttons) {
+            QMouseEvent event(type, local, global, Qt::LeftButton, buttons, Qt::NoModifier);
+            QApplication::sendEvent(receiver, &event);
+        };
+
+        send(QEvent::MouseButtonPress, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, Qt::NoButton);
+
+        if (is_double_click)
+        {
+            send(QEvent::MouseButtonDblClick, Qt::LeftButton);
+            send(QEvent::MouseButtonRelease, Qt::NoButton);
+        }
+    }
+
+    /**
+     * @brief runs an action on the next event loop iteration: a click may open a modal dialog whose
+     * nested event loop would otherwise hold the tool response back until the dialog is closed.
+     */
+    auto defer(QWidget *context, std::function<void()> action) -> void
+    {
+        QTimer::singleShot(0, context, std::move(action));
+    }
+
+    auto click_tool(QMainWindow *main_window, const json &arguments) -> json
+    {
+        const auto resolved = resolve_target(main_window, arguments);
+        const bool is_double_click = arguments.value("double_click", false);
+
+        QWidget *checked_widget = resolved.widget != nullptr ? resolved.widget : resolved.list;
+        ensure_reachable(checked_widget);
+
+        if (!checked_widget->isEnabled())
+        {
+            throw mcp_tool_error("Widget " + target_label(resolved) + " is disabled.");
+        }
+
+        if (resolved.is_row())
+        {
+            auto *item = resolved.list->item(resolved.row);
+            if (!item->flags().testFlag(Qt::ItemIsEnabled))
+            {
+                throw mcp_tool_error(target_label(resolved) + " is not clickable.");
+            }
+
+            QPointer<QListWidget> list(resolved.list);
+            const int row = resolved.row;
+            defer(resolved.list, [list, row, is_double_click]() {
+                if (list == nullptr || list->item(row) == nullptr)
+                {
+                    return;
+                }
+
+                auto *list_item = list->item(row);
+                list->scrollToItem(list_item);
+                send_mouse_click(
+                    list->viewport(), list->visualItemRect(list_item).center(), is_double_click);
+            });
+        }
+        else if (auto *button = qobject_cast<QAbstractButton *>(resolved.widget))
+        {
+            /**
+             * QAbstractButton::click() emits pressed/released/clicked/toggled like a user click,
+             * without depending on where exactly the (possibly stretched) button reacts to the
+             * mouse.
+             */
+            QPointer<QAbstractButton> guard(button);
+            defer(button, [guard]() {
+                if (guard != nullptr)
+                {
+                    guard->click();
+                }
+            });
+        }
+        else
+        {
+            QPointer<QWidget> guard(resolved.widget);
+            defer(resolved.widget, [guard, is_double_click]() {
+                if (guard != nullptr)
+                {
+                    send_mouse_click(guard, guard->rect().center(), is_double_click);
+                }
+            });
+        }
+
+        return json::array({text_content(
+            std::string(is_double_click ? "Double-clicked " : "Clicked ") + target_label(resolved) +
+            ". The click runs on the UI event loop; call get_ui_state to observe the result.")});
+    }
+
+    auto set_text_tool(QMainWindow *main_window, const json &arguments) -> json
+    {
+        if (!arguments.contains("text") || !arguments["text"].is_string())
+        {
+            throw mcp_tool_error("'text' must be given as a string.");
+        }
+
+        const auto resolved = resolve_target(main_window, arguments);
+
+        auto *line_edit = qobject_cast<QLineEdit *>(resolved.widget);
+        if (line_edit == nullptr)
+        {
+            throw mcp_tool_error("Widget " + target_label(resolved) + " is not a text field.");
+        }
+
+        ensure_reachable(line_edit);
+
+        if (!line_edit->isEnabled() || line_edit->isReadOnly())
+        {
+            throw mcp_tool_error("Text field " + target_label(resolved) + " is not editable.");
+        }
+
+        /**
+         * Replace the content the way typing would (validators apply, textEdited is emitted),
+         * unlike a programmatic setText().
+         */
+        line_edit->setFocus(Qt::OtherFocusReason);
+        line_edit->selectAll();
+        line_edit->insert(QString::fromStdString(arguments["text"].get<std::string>()));
+
+        const bool is_submitted = arguments.value("submit", false);
+        if (is_submitted)
+        {
+            QPointer<QLineEdit> guard(line_edit);
+            defer(line_edit, [guard]() {
+                if (guard == nullptr)
+                {
+                    return;
+                }
+
+                QKeyEvent press(
+                    QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+                QApplication::sendEvent(guard, &press);
+                QKeyEvent release(
+                    QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+                QApplication::sendEvent(guard, &release);
+            });
+        }
+
+        return json::array({text_content("Text field " + target_label(resolved) +
+                                         " now contains '" + widget_text(line_edit).value_or("") +
+                                         "'" + (is_submitted ? " and Enter was pressed." : "."))});
+    }
+
+    auto answer_dialog_tool(QMainWindow *main_window, const json &arguments) -> json
+    {
+        const auto wanted =
+            QString::fromStdString(arguments.at("button").get<std::string>()).trimmed();
+
+        QWidget *dialog = QApplication::activeModalWidget();
+        if (dialog == nullptr)
+        {
+            for (auto *window : visible_windows(main_window))
+            {
+                if (window != main_window && qobject_cast<QDialog *>(window) != nullptr)
+                {
+                    dialog = window;
+                    break;
+                }
+            }
+        }
+
+        if (dialog == nullptr)
+        {
+            throw mcp_tool_error("No dialog is open.");
+        }
+
+        QList<QAbstractButton *> buttons;
+        if (auto *message_box = qobject_cast<QMessageBox *>(dialog))
+        {
+            buttons = message_box->buttons();
+        }
+        else
+        {
+            buttons = dialog->findChildren<QAbstractButton *>();
+        }
+
+        std::vector<std::string> available;
+        for (auto *button : buttons)
+        {
+            const auto text = plain_button_text(button->text());
+            if (text.isEmpty() || !button->isVisible())
+            {
+                continue;
+            }
+
+            if (text.compare(wanted, Qt::CaseInsensitive) == 0)
+            {
+                if (!button->isEnabled())
+                {
+                    throw mcp_tool_error("Button '" + to_std(text) + "' is disabled.");
+                }
+
+                QPointer<QAbstractButton> guard(button);
+                defer(main_window, [guard]() {
+                    if (guard != nullptr)
+                    {
+                        guard->click();
+                    }
+                });
+
+                return json::array({text_content("Clicked '" + to_std(text) + "' in dialog '" +
+                                                 to_std(dialog->windowTitle()) + "'.")});
+            }
+
+            available.push_back(to_std(text));
+        }
+
+        std::string message = "Dialog '" + to_std(dialog->windowTitle()) + "' has no button '" +
+                              to_std(wanted) + "'. Available:";
+        for (const auto &text : available)
+        {
+            message += " '" + text + "'";
+        }
+
+        throw mcp_tool_error(message);
+    }
+
+    auto get_ui_state_tool(QMainWindow *main_window, const json & /*arguments*/) -> json
+    {
+        json state;
+        state["window"] = {{"title", to_std(main_window->windowTitle())},
+            {"width", main_window->width()}, {"height", main_window->height()},
+            {"minimized", main_window->isMinimized()}};
+
+        state["current_page"] = current_page_name(main_window);
+
+        auto pages = json::array();
+        if (const auto *stacked_widget =
+                main_window->findChild<QStackedWidget *>(QStringLiteral("stackedWidget")))
+        {
+            for (int index = 0; index < stacked_widget->count(); ++index)
+            {
+                pages.push_back(to_std(stacked_widget->widget(index)->objectName()));
+            }
+        }
+        state["pages"] = std::move(pages);
+
+        if (const auto *status_label = main_window->findChild<QLabel *>(
+                QStringLiteral("power_strip_enumeration_status_label")))
+        {
+            state["enumeration_in_progress"] = !status_label->text().isEmpty();
+            state["enumeration_status"] = to_std(status_label->text());
+        }
+
+        json lists = json::object();
+        for (auto *list : main_window->findChildren<QListWidget *>())
+        {
+            if (list->isVisible() && !is_internal_widget(list))
+            {
+                lists[to_std(list->objectName())] = describe_widget(list);
+            }
+        }
+        state["visible_lists"] = std::move(lists);
+
+        auto dialogs = json::array();
+        for (auto *window : visible_windows(main_window))
+        {
+            if (window != main_window)
+            {
+                dialogs.push_back(describe_dialog(window));
+            }
+        }
+        state["dialogs"] = std::move(dialogs);
+
+        json settings = app_settings_storage::instance().get();
+        settings.erase("window");
+        state["settings"] = std::move(settings);
+
+        return json_content(state);
+    }
+
+    auto list_widgets_tool(QMainWindow *main_window, const json &arguments) -> json
+    {
+        const bool include_hidden = arguments.value("include_hidden", false);
+
+        auto windows = json::array();
+        for (auto *window : visible_windows(main_window))
+        {
+            auto widgets = json::array();
+            for (auto *widget : window->findChildren<QWidget *>())
+            {
+                if (is_internal_widget(widget) || !is_interesting_widget(widget) ||
+                    hosting_list(widget) != nullptr)
+                {
+                    continue;
+                }
+
+                if (!include_hidden && !widget->isVisible())
+                {
+                    continue;
+                }
+
+                widgets.push_back(describe_widget(widget));
+            }
+
+            json description{{"window", to_std(window->objectName())},
+                {"title", to_std(window->windowTitle())}, {"widgets", std::move(widgets)}};
+            if (window == main_window)
+            {
+                description["current_page"] = current_page_name(main_window);
+            }
+
+            windows.push_back(std::move(description));
+        }
+
+        return json_content(windows);
+    }
+
+    auto screenshot_tool(QMainWindow *main_window, const json &arguments) -> json
+    {
+        QWidget *widget = nullptr;
+        if (const auto name = optional_string(arguments, "widget"); name.has_value())
+        {
+            widget = find_named_widget(main_window, name.value());
+        }
+        else if (auto *modal = QApplication::activeModalWidget())
+        {
+            widget = modal;
+        }
+        else
+        {
+            widget = main_window;
+        }
+
+        /**
+         * Grab the widget's area from its window: grabbing a child directly leaves out the
+         * background its ancestors paint (e.g. the dark theme), which misrepresents the screen.
+         */
+        auto *window = widget->window();
+        const QPixmap pixmap =
+            window->grab(QRect(widget->mapTo(window, QPoint(0, 0)), widget->size()));
+
+        QByteArray png;
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        if (!pixmap.save(&buffer, "PNG"))
+        {
+            throw mcp_tool_error("Failed encoding the screenshot.");
+        }
+
+        /**
+         * Message boxes have no object name, so their title identifies them instead.
+         */
+        const auto label =
+            widget->objectName().isEmpty() ? widget->windowTitle() : widget->objectName();
+
+        return json::array({
+            {{"type", "image"}, {"data", png.toBase64().toStdString()}, {"mimeType", "image/png"}},
+            text_content("Screenshot of '" + to_std(label) + "', " +
+                         std::to_string(pixmap.width()) + "x" + std::to_string(pixmap.height()) +
+                         " px."),
+        });
+    }
+
+    auto target_schema_properties() -> json
+    {
+        return json{
+            {"widget", {{"type", "string"},
+                           {"description", "Object name of the widget, as listed by list_widgets. "
+                                           "Combined with list + row it names a widget inside that "
+                                           "row (e.g. configurable_reset_button)."}}},
+            {"list", {{"type", "string"},
+                         {"description", "Object name of a list widget, e.g. "
+                                         "power_strip_list_widget or socket_list_widget."}}},
+            {"row", {{"type", "integer"}, {"minimum", 0},
+                        {"description", "Zero-based row of the list, see get_ui_state."}}},
+        };
+    }
+} // namespace
+
+auto register_ui_tools(mcp_server &server, QMainWindow *main_window) -> void
+{
+    auto bind = [main_window](json (*tool)(QMainWindow *, const json &)) {
+        return [main_window, tool](const json &arguments) { return tool(main_window, arguments); };
+    };
+
+    server.register_tool({"get_ui_state",
+        "Returns the application state as a user would see it: the current page, the rows of "
+        "the visible lists (power strips with connection state, sockets with power state), the "
+        "device enumeration status, open dialogs and the application settings.",
+        {{"type", "object"}, {"properties", json::object()}}, bind(get_ui_state_tool)});
+
+    server.register_tool({"list_widgets",
+        "Lists the readable and interactive widgets (labels, clickable labels, buttons, "
+        "checkboxes, radio buttons, text fields, lists) of every open window with their object "
+        "names, texts and states. Use the names with click and set_text.",
+        {{"type", "object"},
+            {"properties",
+                {{"include_hidden",
+                    {{"type", "boolean"},
+                        {"description", "Also list widgets of the pages that are not shown."}}}}}},
+        bind(list_widgets_tool)});
+
+    auto click_properties = target_schema_properties();
+    click_properties["double_click"] = {{"type", "boolean"},
+        {"description", "Double-click instead of a single click (socket rows when the "
+                        "'Double click' socket activation setting is selected)."}};
+
+    server.register_tool({"click",
+        "Clicks a widget (button, checkbox, radio button, clickable label such as "
+        "settings_back_label or power_strip_list_refresh_label) or a list row (open a power "
+        "strip, toggle a socket). Give 'widget', or 'list' + 'row', or all three for a widget "
+        "inside a row. Clicking a socket row switches real mains power.",
+        {{"type", "object"}, {"properties", click_properties}}, bind(click_tool)});
+
+    auto set_text_properties = target_schema_properties();
+    set_text_properties["text"] = {
+        {"type", "string"}, {"description", "New content of the text field."}};
+    set_text_properties["submit"] = {
+        {"type", "boolean"}, {"description", "Press Enter afterwards (e.g. to log in)."}};
+
+    server.register_tool({"set_text",
+        "Replaces the content of a text field as if typed by the user, e.g. "
+        "authentication_password_line_edit or, with list + row, the fields of the device "
+        "configuration form (device_name_line_edit, socket_name_line_edit, ...). Use submit to "
+        "apply settings_mcp_server_port_line_edit; changing the MCP port restarts this server on "
+        "the new port.",
+        {{"type", "object"}, {"properties", set_text_properties},
+            {"required", json::array({"text"})}},
+        bind(set_text_tool)});
+
+    server.register_tool({"answer_dialog",
+        "Clicks a button of the open dialog (e.g. 'Yes' or 'No' of a confirmation, 'OK' of the "
+        "license dialog). get_ui_state lists open dialogs and their buttons.",
+        {{"type", "object"},
+            {"properties", {{"button", {{"type", "string"},
+                                           {"description", "Button text, case-insensitive."}}}}},
+            {"required", json::array({"button"})}},
+        bind(answer_dialog_tool)});
+
+    server.register_tool({"screenshot",
+        "Takes a PNG screenshot of the main window (or of the open modal dialog, or of a named "
+        "widget).",
+        {{"type", "object"},
+            {"properties",
+                {{"widget", {{"type", "string"},
+                                {"description", "Object name of the widget to capture."}}}}}},
+        bind(screenshot_tool)});
+}

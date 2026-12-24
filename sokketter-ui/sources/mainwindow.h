@@ -19,6 +19,8 @@ namespace Ui {
 }
 QT_END_NAMESPACE
 
+class mcp_server;
+
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -54,6 +56,11 @@ private:
      */
     QThreadPool m_device_pool;
 
+    /**
+     * @brief MCP server for AI-driven UI testing; runs only while enabled in the settings.
+     */
+    mcp_server *m_mcp_server = nullptr;
+
     auto new_devices_received(std::vector<std::shared_ptr<sokketter::power_strip>> power_strips)
         -> void;
     auto new_status_received(sokketter::enumeration_status status) -> void;
@@ -83,6 +90,18 @@ private:
     auto populate_authentication_page(PowerStripListItem *item) -> void;
     auto initialize_settings_page() -> void;
     auto initialize_about_page() -> void;
+
+    /**
+     * @brief starts or stops the MCP server according to the settings and shows its status on
+     * the settings page.
+     */
+    auto apply_mcp_server_setting() -> void;
+
+    /**
+     * @brief shows an MCP server status on the settings page; the label is single-line, so the
+     * full text is mirrored into its tooltip in case it is cut off.
+     */
+    auto set_mcp_server_status(const QString &status) -> void;
 
     auto connect_socket_list_on_click() -> void;
 

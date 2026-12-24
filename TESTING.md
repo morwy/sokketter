@@ -44,6 +44,40 @@ USB device access on Linux requires the udev rules in [udev-rules/](udev-rules);
 [udev-rules/install-udev-rules.sh](udev-rules/install-udev-rules.sh) and replug the device before
 running USB cases.
 
+### AI-driven UI testing (MCP server)
+
+The GUI embeds an [MCP](https://modelcontextprotocol.io) server so that an AI agent can drive the
+application like a user. Enable the **MCP server** checkbox in Settings; the status line
+below the checkbox shows the endpoint, by default `http://127.0.0.1:48765/mcp`. The choice is
+persisted as `is_mcp_server_enabled` in `sokketter-ui.json`. The port can be changed in the
+**MCP server port** field below it: the value is validated when Enter is pressed (1–65535, an
+invalid entry is reported in the status line), a running server then restarts on the new port,
+and the port is persisted as `mcp_server_port`.
+
+The server listens on the loopback interface only, has no authentication and rejects requests
+whose `Origin` header is not a local one. Leave it disabled outside of test sessions: whoever can
+reach it can switch the mains power of connected sockets.
+
+Register it with an MCP client, e.g. Claude Code:
+
+```sh
+claude mcp add --transport http sokketter http://127.0.0.1:48765/mcp
+```
+
+| Tool            | Purpose                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------- |
+| `get_ui_state`  | Current page, rows of the visible lists (devices with connectivity, sockets with power state), dialogs, settings. |
+| `list_widgets`  | Readable and interactive widgets of every open window with object names, texts and states.                |
+| `click`         | Clicks a widget by object name, a list row (`list` + `row`), or a widget inside a row.                    |
+| `set_text`      | Types into a text field, optionally pressing Enter (`submit`).                                            |
+| `answer_dialog` | Clicks a button of the open dialog by its text (e.g. `Yes` / `No`).                                       |
+| `screenshot`    | PNG of the main window, the open modal dialog or a named widget.                                          |
+
+Actions run on the UI event loop and device I/O happens in the background, so poll `get_ui_state`
+to observe outcomes. Combine with fake devices to test without hardware: set
+`LIBSOKKETTER_TEST_DEVICE_NUMBER` to the device count and, to exercise the login page,
+`LIBSOKKETTER_TEST_DEVICE_PASSWORD` to the password the fake devices accept.
+
 ### Result legend
 
 Each execution table has one result column per supported OS: **Result: Windows** (Windows 10/11),
@@ -160,6 +194,9 @@ cases that require at least one device real to be present.
 | UI-FUN-08 | Open About.                                                  | Shows version, git hash, build date, license line, and components list.      | ⬜               | ⬜             | ⬜             |
 | UI-FUN-09 | Open the License dialog; switch tabs.                        | Dialog opens, tabs render, OK closes it; respects the current theme.         | ⬜               | ⬜             | ⬜             |
 | UI-FUN-10 | Change UI settings, move/resize the window, close, relaunch. | Geometry restored from `sokketter-ui.json`.                                  | ⬜               | ⬜             | ⬜             |
+| UI-FUN-11 | Enable **MCP server** in Settings; send an MCP `initialize` to the shown endpoint; disable it again. | Status shows `Listening on http://127.0.0.1:48765/mcp` and the request succeeds; after disabling, status shows `Disabled` and connections are refused. | ⬜               | ⬜             | ⬜             |
+| UI-FUN-12 | Enable **MCP server**, close and relaunch; then occupy the port with another program and relaunch. | Setting persists and the server starts on launch; with the port taken, the status shows the listen error and the app keeps working. | ⬜               | ⬜             | ⬜             |
+| UI-FUN-13 | With **MCP server** enabled, change **MCP server port** to another free port and press Enter; then enter `abc` and `70000` and press Enter; relaunch. | Status shows the new endpoint; invalid entries show an "Invalid port" message and keep the server running on the previous port; the old port refuses connections, the new one answers; the port persists after relaunch. | ⬜               | ⬜             | ⬜             |
 
 ### B2. Hardware (device required)
 

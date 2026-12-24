@@ -1,0 +1,613 @@
+#include <mcp_server.h>
+
+#include <app_logger.h>
+#include <libsokketter.h>
+
+#include <QHostAddress>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QUrl>
+
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <array>
+
+namespace {
+    /**
+     * @brief upper bound of the request line plus headers; anything larger is rejected.
+     */
+    constexpr qsizetype MAX_HEADER_SIZE = 64 * 1024;
+
+    /**
+     * @brief upper bound of a request body; tool calls are tiny, this only guards memory.
+     */
+    constexpr qsizetype MAX_BODY_SIZE = 4 * 1024 * 1024;
+
+    constexpr auto MCP_PATH = "/mcp";
+
+    /**
+     * @brief protocol revisions the server speaks, newest first; the server only ever returns plain
+     * JSON responses and needs none of the revision-specific features.
+     */
+    constexpr std::array<const char *, 4> SUPPORTED_PROTOCOL_VERSIONS = {
+        "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"};
+
+    constexpr auto SERVER_INSTRUCTIONS =
+        "Controls the sokketter desktop application (a power strip manager) for UI testing. Start "
+        "with get_ui_state to see the current page, lists and dialogs, use list_widgets to "
+        "discover "
+        "widget names, then act with click, set_text and answer_dialog. Actions are dispatched to "
+        "the "
+        "UI event loop and device I/O runs in the background, so re-read the state with "
+        "get_ui_state "
+        "(optionally after a short wait) to observe the outcome. Toggling sockets switches real "
+        "mains power on connected devices.";
+
+    namespace jsonrpc_code {
+        constexpr int PARSE_ERROR = -32700;
+        constexpr int INVALID_REQUEST = -32600;
+        constexpr int METHOD_NOT_FOUND = -32601;
+        constexpr int INVALID_PARAMS = -32602;
+        constexpr int INTERNAL_ERROR = -32603;
+    } // namespace jsonrpc_code
+
+    /**
+     * @brief protocol-level failure of a JSON-RPC request.
+     */
+    struct jsonrpc_error
+    {
+        int code;
+        std::string message;
+    };
+
+    auto make_error(const nlohmann::json &id, int code, const std::string &message)
+        -> nlohmann::json
+    {
+        return nlohmann::json{
+            {"jsonrpc", "2.0"}, {"id", id}, {"error", {{"code", code}, {"message", message}}}};
+    }
+
+    auto make_result(const nlohmann::json &id, nlohmann::json result) -> nlohmann::json
+    {
+        return nlohmann::json{{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(result)}};
+    }
+} // namespace
+
+mcp_server::mcp_server(QObject *parent)
+    : QObject(parent)
+    , m_server(new QTcpServer(this))
+{
+    QObject::connect(m_server, &QTcpServer::newConnection, this, &mcp_server::on_new_connection);
+}
+
+mcp_server::~mcp_server()
+{
+    stop();
+}
+
+auto mcp_server::register_tool(mcp_tool tool) -> void
+{
+    m_tools.push_back(std::move(tool));
+}
+
+auto mcp_server::start(uint16_t port) -> bool
+{
+    stop();
+
+    /**
+     * @brief loopback only: the server grants full control over the UI (and thereby over the
+     * mains power of connected sockets) without any authentication.
+     */
+    if (!m_server->listen(QHostAddress::LocalHost, port))
+    {
+        m_error = m_server->errorString();
+        SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed starting the MCP server on port {}: {}", port,
+            m_error.toStdString());
+        return false;
+    }
+
+    m_error.clear();
+    SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP server is listening on {}.", endpoint().toStdString());
+    return true;
+}
+
+auto mcp_server::stop() -> void
+{
+    if (m_server->isListening())
+    {
+        m_server->close();
+        SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP server was stopped.");
+    }
+
+    /**
+     * Copy the sockets first: closing a socket may emit disconnected() synchronously, which
+     * erases it from the buffer map. A graceful close is used instead of abort() so that a
+     * response still in the write buffer (e.g. to the very request that switched the server off)
+     * is delivered; requests arriving afterwards are ignored as the socket left the map.
+     */
+    std::vector<QTcpSocket *> sockets;
+    sockets.reserve(m_buffers.size());
+    for (const auto &[socket, buffer] : m_buffers)
+    {
+        sockets.push_back(socket);
+    }
+
+    m_buffers.clear();
+
+    for (auto *socket : sockets)
+    {
+        socket->disconnectFromHost();
+    }
+}
+
+auto mcp_server::is_running() const -> bool
+{
+    return m_server->isListening();
+}
+
+auto mcp_server::port() const -> uint16_t
+{
+    return m_server->serverPort();
+}
+
+auto mcp_server::endpoint() const -> QString
+{
+    return QStringLiteral("http://127.0.0.1:%1%2").arg(port()).arg(MCP_PATH);
+}
+
+auto mcp_server::error_string() const -> QString
+{
+    return m_error;
+}
+
+auto mcp_server::on_new_connection() -> void
+{
+    while (m_server->hasPendingConnections())
+    {
+        auto *socket = m_server->nextPendingConnection();
+        if (socket == nullptr)
+        {
+            continue;
+        }
+
+        m_buffers[socket] = {};
+
+        QObject::connect(
+            socket, &QTcpSocket::readyRead, this, [this, socket]() { on_ready_read(socket); });
+        QObject::connect(socket, &QTcpSocket::disconnected, this, [this, socket]() {
+            m_buffers.erase(socket);
+            socket->deleteLater();
+        });
+    }
+}
+
+auto mcp_server::on_ready_read(QTcpSocket *socket) -> void
+{
+    auto buffer_it = m_buffers.find(socket);
+    if (buffer_it == m_buffers.end())
+    {
+        return;
+    }
+
+    buffer_it->second.append(socket->readAll());
+
+    /**
+     * @brief serve every complete (possibly pipelined) request in the buffer. A handler may close
+     * the socket, so the buffer is looked up again on every iteration.
+     */
+    while (true)
+    {
+        buffer_it = m_buffers.find(socket);
+        if (buffer_it == m_buffers.end() || socket->state() != QAbstractSocket::ConnectedState)
+        {
+            return;
+        }
+
+        auto request = take_request(socket, buffer_it->second);
+        if (!request.has_value())
+        {
+            return;
+        }
+
+        handle_http_request(socket, request.value());
+    }
+}
+
+auto mcp_server::take_request(QTcpSocket *socket, QByteArray &buffer) -> std::optional<http_request>
+{
+    const auto header_end = buffer.indexOf("\r\n\r\n");
+    if (header_end < 0)
+    {
+        if (buffer.size() > MAX_HEADER_SIZE)
+        {
+            send_response(socket, 431, "Request Header Fields Too Large", "text/plain",
+                "Request headers are too large.", false);
+        }
+
+        return std::nullopt;
+    }
+
+    http_request request;
+
+    const auto lines = buffer.left(header_end).split('\n');
+    const auto request_line = lines.value(0).trimmed().split(' ');
+    if (request_line.size() != 3)
+    {
+        send_response(socket, 400, "Bad Request", "text/plain", "Malformed request line.", false);
+        return std::nullopt;
+    }
+
+    request.method = request_line[0];
+    request.path = request_line[1];
+    request.version = request_line[2];
+
+    for (qsizetype line_index = 1; line_index < lines.size(); ++line_index)
+    {
+        const auto &line = lines[line_index];
+        const auto colon = line.indexOf(':');
+        if (colon <= 0)
+        {
+            continue;
+        }
+
+        request.headers[line.left(colon).trimmed().toLower()] = line.mid(colon + 1).trimmed();
+    }
+
+    qsizetype content_length = 0;
+    if (const auto it = request.headers.find("content-length"); it != request.headers.end())
+    {
+        bool is_valid = false;
+        content_length = it->second.toLongLong(&is_valid);
+        if (!is_valid || content_length < 0)
+        {
+            send_response(
+                socket, 400, "Bad Request", "text/plain", "Invalid Content-Length.", false);
+            return std::nullopt;
+        }
+    }
+    else if (request.headers.count("transfer-encoding") > 0)
+    {
+        send_response(socket, 411, "Length Required", "text/plain",
+            "Chunked transfer encoding is not supported.", false);
+        return std::nullopt;
+    }
+
+    if (content_length > MAX_BODY_SIZE)
+    {
+        send_response(
+            socket, 413, "Content Too Large", "text/plain", "Request body is too large.", false);
+        return std::nullopt;
+    }
+
+    const auto body_start = header_end + 4;
+    if (buffer.size() - body_start < content_length)
+    {
+        return std::nullopt;
+    }
+
+    request.body = buffer.mid(body_start, content_length);
+    buffer.remove(0, body_start + content_length);
+
+    return request;
+}
+
+auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &request) -> void
+{
+    bool keep_alive = request.version != "HTTP/1.0";
+    if (const auto it = request.headers.find("connection"); it != request.headers.end())
+    {
+        keep_alive = it->second.toLower() != "close";
+    }
+
+    /**
+     * @brief DNS rebinding protection required by the MCP transport specification: a browser
+     * page from a foreign origin must not be able to drive the application.
+     */
+    if (const auto it = request.headers.find("origin"); it != request.headers.end())
+    {
+        if (!is_allowed_origin(it->second))
+        {
+            SPDLOG_LOGGER_WARN(APP_LOGGER, "MCP server rejected a request from origin '{}'.",
+                it->second.toStdString());
+            send_response(socket, 403, "Forbidden", "text/plain", "Origin is not allowed.", false);
+            return;
+        }
+    }
+
+    const auto path = request.path.split('?').value(0);
+    if (path != MCP_PATH)
+    {
+        send_response(socket, 404, "Not Found", "text/plain", "Not found.", keep_alive);
+        return;
+    }
+
+    if (request.method != "POST")
+    {
+        /**
+         * GET would open a server-to-client SSE stream and DELETE would end a session; the
+         * server offers neither, which the transport specification allows via 405.
+         */
+        send_response(socket, 405, "Method Not Allowed", "text/plain", "Only POST is supported.",
+            keep_alive, {{"Allow", "POST"}});
+        return;
+    }
+
+    nlohmann::json message;
+    try
+    {
+        message = nlohmann::json::parse(request.body.toStdString());
+    }
+    catch (const nlohmann::json::parse_error &exception)
+    {
+        const auto response = make_error(
+            nullptr, jsonrpc_code::PARSE_ERROR, std::string("Parse error: ") + exception.what());
+        send_response(socket, 400, "Bad Request", "application/json",
+            QByteArray::fromStdString(response.dump()), keep_alive);
+        return;
+    }
+
+    std::optional<nlohmann::json> response;
+    if (message.is_array())
+    {
+        /**
+         * Batches were removed from the 2025-06-18 revision but older clients may still send
+         * them; supporting them costs nothing.
+         */
+        auto responses = nlohmann::json::array();
+        for (const auto &item : message)
+        {
+            if (auto item_response = handle_message(item); item_response.has_value())
+            {
+                responses.push_back(std::move(item_response.value()));
+            }
+        }
+
+        if (!responses.empty())
+        {
+            response = std::move(responses);
+        }
+    }
+    else
+    {
+        response = handle_message(message);
+    }
+
+    /**
+     * The handler may have closed the socket (e.g. the MCP server was switched off via its own
+     * settings checkbox), in which case there is nobody left to answer.
+     */
+    if (socket->state() != QAbstractSocket::ConnectedState)
+    {
+        return;
+    }
+
+    if (!response.has_value())
+    {
+        /**
+         * Notifications and responses get an empty 202 Accepted as per the transport
+         * specification.
+         */
+        send_response(socket, 202, "Accepted", "", {}, keep_alive);
+        return;
+    }
+
+    send_response(socket, 200, "OK", "application/json",
+        QByteArray::fromStdString(
+            response->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)),
+        keep_alive);
+}
+
+auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<nlohmann::json>
+{
+    if (!message.is_object() || !message.contains("jsonrpc") || message["jsonrpc"] != "2.0")
+    {
+        return make_error(nullptr, jsonrpc_code::INVALID_REQUEST, "Invalid JSON-RPC message.");
+    }
+
+    const bool is_request = message.contains("id") && message.contains("method");
+    if (!message.contains("method"))
+    {
+        /**
+         * A response to a server-initiated request; the server never sends any, so ignore it.
+         */
+        return std::nullopt;
+    }
+
+    const auto id = message.value("id", nlohmann::json());
+    if (!message["method"].is_string())
+    {
+        return make_error(id, jsonrpc_code::INVALID_REQUEST, "Method must be a string.");
+    }
+
+    const auto method = message["method"].get<std::string>();
+    const auto params = message.value("params", nlohmann::json::object());
+
+    if (!is_request)
+    {
+        SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server received notification '{}'.", method);
+        return std::nullopt;
+    }
+
+    SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server received request '{}'.", method);
+
+    try
+    {
+        if (method == "initialize")
+        {
+            return make_result(id, handle_initialize(params));
+        }
+
+        if (method == "ping")
+        {
+            return make_result(id, nlohmann::json::object());
+        }
+
+        if (method == "tools/list")
+        {
+            return make_result(id, handle_tools_list());
+        }
+
+        if (method == "tools/call")
+        {
+            return make_result(id, handle_tools_call(params));
+        }
+
+        return make_error(id, jsonrpc_code::METHOD_NOT_FOUND, "Method not found: " + method);
+    }
+    catch (const jsonrpc_error &error)
+    {
+        return make_error(id, error.code, error.message);
+    }
+    catch (const std::exception &exception)
+    {
+        SPDLOG_LOGGER_ERROR(APP_LOGGER, "MCP request '{}' failed: {}", method, exception.what());
+        return make_error(id, jsonrpc_code::INTERNAL_ERROR, exception.what());
+    }
+}
+
+auto mcp_server::handle_initialize(const nlohmann::json &params) const -> nlohmann::json
+{
+    std::string protocol_version = SUPPORTED_PROTOCOL_VERSIONS.front();
+    if (params.is_object() && params.contains("protocolVersion") &&
+        params["protocolVersion"].is_string())
+    {
+        const auto requested = params["protocolVersion"].get<std::string>();
+        const auto it = std::find(
+            SUPPORTED_PROTOCOL_VERSIONS.begin(), SUPPORTED_PROTOCOL_VERSIONS.end(), requested);
+        if (it != SUPPORTED_PROTOCOL_VERSIONS.end())
+        {
+            protocol_version = requested;
+        }
+    }
+
+    return nlohmann::json{
+        {"protocolVersion", protocol_version},
+        {"capabilities", {{"tools", {{"listChanged", false}}}}},
+        {"serverInfo", {{"name", "sokketter"}, {"title", "sokketter UI test automation"},
+                           {"version", sokketter::version().to_string()}}},
+        {"instructions", SERVER_INSTRUCTIONS},
+    };
+}
+
+auto mcp_server::handle_tools_list() const -> nlohmann::json
+{
+    auto tools = nlohmann::json::array();
+    for (const auto &tool : m_tools)
+    {
+        tools.push_back({{"name", tool.name}, {"description", tool.description},
+            {"inputSchema", tool.input_schema}});
+    }
+
+    return nlohmann::json{{"tools", std::move(tools)}};
+}
+
+auto mcp_server::handle_tools_call(const nlohmann::json &params) const -> nlohmann::json
+{
+    if (!params.is_object() || !params.contains("name") || !params["name"].is_string())
+    {
+        throw jsonrpc_error{jsonrpc_code::INVALID_PARAMS, "Tool name is missing."};
+    }
+
+    const auto name = params["name"].get<std::string>();
+    const auto tool_it = std::find_if(m_tools.begin(), m_tools.end(),
+        [&name](const mcp_tool &tool) { return tool.name == name; });
+    if (tool_it == m_tools.end())
+    {
+        throw jsonrpc_error{jsonrpc_code::INVALID_PARAMS, "Unknown tool: " + name};
+    }
+
+    auto arguments = params.value("arguments", nlohmann::json::object());
+    if (arguments.is_null())
+    {
+        arguments = nlohmann::json::object();
+    }
+
+    if (!arguments.is_object())
+    {
+        throw jsonrpc_error{jsonrpc_code::INVALID_PARAMS, "Tool arguments must be an object."};
+    }
+
+    /**
+     * @attention arguments are not logged: set_text may carry a device password.
+     */
+    SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server calls tool '{}'.", name);
+
+    try
+    {
+        return nlohmann::json{{"content", tool_it->handler(arguments)}, {"isError", false}};
+    }
+    catch (const mcp_tool_error &error)
+    {
+        SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP tool '{}' failed: {}", name, error.what());
+        return nlohmann::json{
+            {"content", nlohmann::json::array({{{"type", "text"}, {"text", error.what()}}})},
+            {"isError", true}};
+    }
+    catch (const nlohmann::json::exception &exception)
+    {
+        /**
+         * Wrongly typed arguments surface as JSON type errors; report them to the model as a
+         * tool error so it can correct the call.
+         */
+        return nlohmann::json{
+            {"content", nlohmann::json::array({{{"type", "text"},
+                            {"text", std::string("Invalid arguments: ") + exception.what()}}})},
+            {"isError", true}};
+    }
+}
+
+auto mcp_server::is_allowed_origin(const QByteArray &origin) -> bool
+{
+    if (origin == "null")
+    {
+        return false;
+    }
+
+    const QUrl url(QString::fromLatin1(origin));
+    const auto host = url.host().toLower();
+    return host == "localhost" || host == "127.0.0.1" || host == "::1";
+}
+
+auto mcp_server::send_response(QTcpSocket *socket, int status, const QByteArray &reason,
+    const QByteArray &content_type, const QByteArray &body, bool keep_alive,
+    const std::map<QByteArray, QByteArray> &extra_headers) -> void
+{
+    QByteArray response;
+    response.append("HTTP/1.1 ");
+    response.append(QByteArray::number(status));
+    response.append(' ');
+    response.append(reason);
+    response.append("\r\n");
+
+    if (!content_type.isEmpty())
+    {
+        response.append("Content-Type: ");
+        response.append(content_type);
+        response.append("\r\n");
+    }
+
+    response.append("Content-Length: ");
+    response.append(QByteArray::number(body.size()));
+    response.append("\r\n");
+
+    response.append(keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
+
+    for (const auto &[name, value] : extra_headers)
+    {
+        response.append(name);
+        response.append(": ");
+        response.append(value);
+        response.append("\r\n");
+    }
+
+    response.append("\r\n");
+    response.append(body);
+
+    socket->write(response);
+
+    if (!keep_alive)
+    {
+        socket->disconnectFromHost();
+    }
+}
