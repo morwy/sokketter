@@ -66,15 +66,16 @@ claude mcp add --transport http sokketter http://127.0.0.1:48765/mcp
 
 | Tool            | Purpose                                                                                                   |
 | --------------- | --------------------------------------------------------------------------------------------------------- |
-| `get_ui_state`  | Current page, rows of the visible lists (devices with connectivity, sockets with power state), dialogs, settings. |
+| `get_ui_state`  | Current page, rows of the visible lists (devices with connectivity, sockets with power state), `busy` state, dialogs, settings. |
+| `wait_for_idle` | Waits until no device enumeration or device operation runs (default at most 10 s, `timeout_ms`), then returns the state. |
 | `list_widgets`  | Readable and interactive widgets of every open window with object names, texts and states; positions and sizes with `include_geometry`.                |
 | `click`         | Clicks a widget by object name, a list row (`list` + `row`), or a widget inside a row.                    |
 | `set_text`      | Types into a text field, optionally pressing Enter (`submit`).                                            |
 | `answer_dialog` | Clicks a button of the open dialog by its text (e.g. `Yes` / `No`).                                       |
 | `screenshot`    | PNG of the main window, the open modal dialog or a named widget.                                          |
 
-Actions run on the UI event loop and device I/O happens in the background, so poll `get_ui_state`
-to observe outcomes. Combine with fake devices to test without hardware: set
+Actions run on the UI event loop and device I/O happens in the background, so call `wait_for_idle`
+after an action to get the resulting state. Combine with fake devices to test without hardware: set
 `LIBSOKKETTER_TEST_DEVICE_NUMBER` to the device count and, to exercise the login page,
 `LIBSOKKETTER_TEST_DEVICE_PASSWORD` to the password the fake devices accept.
 

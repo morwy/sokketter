@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <memory>
+#include <tuple>
 
 namespace {
     /**
@@ -49,15 +51,13 @@ namespace {
         "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"};
 
     constexpr auto SERVER_INSTRUCTIONS =
-        "Controls the sokketter desktop application (a power strip manager) for UI testing. Start "
-        "with get_ui_state to see the current page, lists and dialogs, use list_widgets to "
-        "discover "
-        "widget names, then act with click, set_text and answer_dialog. Actions are dispatched to "
-        "the "
-        "UI event loop and device I/O runs in the background, so re-read the state with "
-        "get_ui_state "
-        "(optionally after a short wait) to observe the outcome. Toggling sockets switches real "
-        "mains power on connected devices.";
+        "Controls the sokketter desktop application (a power strip manager) for UI testing. "
+        "Start with get_ui_state to see the current page, lists, dialogs and whether the "
+        "application is busy; use list_widgets to discover widget names, then act with click, "
+        "set_text and answer_dialog. Actions run on the UI event loop and device I/O runs in the "
+        "background, so after an action call wait_for_idle, which returns the resulting state "
+        "once the application has settled. Toggling sockets switches real mains power on "
+        "connected devices.";
 
     namespace jsonrpc_code {
         constexpr int PARSE_ERROR = -32700;
@@ -247,17 +247,40 @@ auto mcp_server::on_ready_read(QTcpSocket *socket) -> void
         return;
     }
 
-    connection_it->second.idle_timer->start();
-    connection_it->second.buffer.append(socket->readAll());
+    auto &state = connection_it->second;
+    state.buffer.append(socket->readAll());
 
+    if (state.is_waiting)
+    {
+        /**
+         * Requests pipelined behind a pending asynchronous call stay buffered until it is
+         * answered; a client that keeps sending meanwhile is cut off instead of growing the
+         * buffer without bound.
+         */
+        if (state.buffer.size() > MAX_HEADER_SIZE + MAX_BODY_SIZE)
+        {
+            SPDLOG_LOGGER_WARN(APP_LOGGER,
+                "MCP server closes a connection that kept sending during a pending call.");
+            socket->abort();
+        }
+
+        return;
+    }
+
+    state.idle_timer->start();
+    process_buffer(socket);
+}
+
+auto mcp_server::process_buffer(QTcpSocket *socket) -> void
+{
     /**
      * @brief serve every complete (possibly pipelined) request in the buffer. A handler may close
      * the socket, so the buffer is looked up again on every iteration.
      */
     while (true)
     {
-        connection_it = m_connections.find(socket);
-        if (connection_it == m_connections.end() ||
+        const auto connection_it = m_connections.find(socket);
+        if (connection_it == m_connections.end() || connection_it->second.is_waiting ||
             socket->state() != QAbstractSocket::ConnectedState)
         {
             return;
@@ -403,6 +426,11 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
             nullptr, jsonrpc_code::PARSE_ERROR, std::string("Parse error: ") + exception.what());
         send_response(socket, 400, "Bad Request", "application/json",
             QByteArray::fromStdString(response.dump()), keep_alive);
+        return;
+    }
+
+    if (!message.is_array() && try_start_async_call(socket, message, keep_alive))
+    {
         return;
     }
 
@@ -561,7 +589,8 @@ auto mcp_server::handle_tools_list() const -> nlohmann::json
     return nlohmann::json{{"tools", std::move(tools)}};
 }
 
-auto mcp_server::handle_tools_call(const nlohmann::json &params) const -> nlohmann::json
+auto mcp_server::find_tool_call(const nlohmann::json &params) const
+    -> std::pair<const mcp_tool *, nlohmann::json>
 {
     if (!params.is_object() || !params.contains("name") || !params["name"].is_string())
     {
@@ -587,14 +616,158 @@ auto mcp_server::handle_tools_call(const nlohmann::json &params) const -> nlohma
         throw jsonrpc_error{jsonrpc_code::INVALID_PARAMS, "Tool arguments must be an object."};
     }
 
+    return {&*tool_it, std::move(arguments)};
+}
+
+auto mcp_server::handle_tools_call(const nlohmann::json &params) const -> nlohmann::json
+{
+    const auto [tool, arguments] = find_tool_call(params);
+
+    if (!tool->handler)
+    {
+        /**
+         * Single requests of asynchronous tools never get here (see try_start_async_call());
+         * inside a batch the response cannot be deferred.
+         */
+        throw jsonrpc_error{jsonrpc_code::INVALID_REQUEST,
+            "Tool '" + tool->name + "' cannot be called within a batch."};
+    }
+
     /**
      * @attention arguments are not logged: set_text may carry a device password.
      */
-    SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server calls tool '{}'.", name);
+    SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server calls tool '{}'.", tool->name);
 
+    return run_tool(
+        tool->name, [&tool = tool, &arguments = arguments]() { return tool->handler(arguments); });
+}
+
+auto mcp_server::try_start_async_call(
+    QTcpSocket *socket, const nlohmann::json &message, bool keep_alive) -> bool
+{
+    if (!message.is_object() || message.value("jsonrpc", nlohmann::json()) != "2.0" ||
+        message.value("method", nlohmann::json()) != "tools/call" || !message.contains("id"))
+    {
+        return false;
+    }
+
+    const mcp_tool *tool = nullptr;
+    nlohmann::json arguments;
     try
     {
-        return nlohmann::json{{"content", tool_it->handler(arguments)}, {"isError", false}};
+        std::tie(tool, arguments) =
+            find_tool_call(message.value("params", nlohmann::json::object()));
+    }
+    catch (const jsonrpc_error &)
+    {
+        /**
+         * Invalid calls are answered with their error by the regular path.
+         */
+        return false;
+    }
+
+    const auto connection_it = m_connections.find(socket);
+    if (!tool->async_handler || connection_it == m_connections.end())
+    {
+        return false;
+    }
+
+    /**
+     * @brief the connection holds back further requests and does not time out while the call
+     * is pending; the completion answers, then resumes serving buffered requests.
+     */
+    connection_it->second.is_waiting = true;
+    connection_it->second.idle_timer->stop();
+
+    SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server calls asynchronous tool '{}'.", tool->name);
+
+    const QPointer<mcp_server> self(this);
+    const QPointer<QTcpSocket> guard(socket);
+    auto is_completed = std::make_shared<bool>(false);
+
+    const mcp_completion complete = [self, guard, is_completed, id = message["id"],
+                                        name = tool->name, keep_alive](
+                                        const std::function<nlohmann::json()> &produce) {
+        if (*is_completed)
+        {
+            SPDLOG_LOGGER_ERROR(
+                APP_LOGGER, "MCP tool '{}' completed more than once, ignoring.", name);
+            return;
+        }
+
+        *is_completed = true;
+
+        const auto result = run_tool(name, produce);
+
+        /**
+         * The connection may have been closed (or the server stopped) meanwhile, in which
+         * case there is nobody left to answer.
+         */
+        if (self == nullptr || guard == nullptr)
+        {
+            return;
+        }
+
+        const auto it = self->m_connections.find(guard.data());
+        if (it == self->m_connections.end())
+        {
+            return;
+        }
+
+        it->second.is_waiting = false;
+        it->second.idle_timer->start();
+
+        if (guard->state() == QAbstractSocket::ConnectedState)
+        {
+            send_response(guard, 200, "OK", "application/json",
+                QByteArray::fromStdString(make_result(id, result)
+                        .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)),
+                keep_alive);
+        }
+
+        /**
+         * Requests that arrived meanwhile are served on the next event loop iteration, so
+         * that a completion invoked from within a handler does not recurse into it.
+         */
+        QTimer::singleShot(0, self, [self, guard]() {
+            if (self != nullptr && guard != nullptr)
+            {
+                self->process_buffer(guard);
+            }
+        });
+    };
+
+    /**
+     * @brief a handler that fails before it got to completing (e.g. on wrongly typed arguments)
+     * is answered like a failing synchronous tool; an exception must not escape into the event
+     * loop, where it would terminate the application.
+     */
+    try
+    {
+        tool->async_handler(arguments, complete);
+    }
+    catch (const mcp_tool_error &error)
+    {
+        complete([message = std::string(error.what())]() -> nlohmann::json {
+            throw mcp_tool_error(message);
+        });
+    }
+    catch (const nlohmann::json::exception &exception)
+    {
+        complete([message = std::string(exception.what())]() -> nlohmann::json {
+            throw mcp_tool_error("Invalid arguments: " + message);
+        });
+    }
+
+    return true;
+}
+
+auto mcp_server::run_tool(const std::string &name, const std::function<nlohmann::json()> &produce)
+    -> nlohmann::json
+{
+    try
+    {
+        return nlohmann::json{{"content", produce()}, {"isError", false}};
     }
     catch (const mcp_tool_error &error)
     {

@@ -13,6 +13,7 @@
 #include <QBuffer>
 #include <QComboBox>
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -30,7 +31,10 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -853,7 +857,7 @@ namespace {
 
         return json::array({text_content(
             std::string(is_double_click ? "Double-clicked " : "Clicked ") + target_label(resolved) +
-            ". The click runs on the UI event loop; call get_ui_state to observe the result.")});
+            ". The click runs on the UI event loop; call wait_for_idle to observe the result.")});
     }
 
     auto set_text_tool(QMainWindow *main_window, const json &arguments) -> json
@@ -984,7 +988,27 @@ namespace {
         throw mcp_tool_error(message);
     }
 
-    auto get_ui_state_tool(QMainWindow *main_window, const json & /*arguments*/) -> json
+    /**
+     * @brief polling interval of wait_for_idle.
+     */
+    constexpr auto IDLE_POLL_INTERVAL = std::chrono::milliseconds(50);
+
+    /**
+     * @brief consecutive idle polls after which the application counts as settled; covers
+     * follow-up work an operation schedules right after it completes (e.g. a list refresh).
+     */
+    constexpr int IDLE_STABLE_POLLS = 2;
+
+    constexpr int DEFAULT_WAIT_TIMEOUT_MSEC = 10000;
+    constexpr int MAX_WAIT_TIMEOUT_MSEC = 60000;
+
+    auto describe_activity(const ui_activity &activity) -> json
+    {
+        return json{{"enumerating", activity.is_enumerating},
+            {"device_operations", activity.pending_device_operations}};
+    }
+
+    auto ui_state(QMainWindow *main_window, const ui_activity &activity) -> json
     {
         json state;
         state["window"] = {{"title", to_std(main_window->windowTitle())},
@@ -1004,10 +1028,12 @@ namespace {
         }
         state["pages"] = std::move(pages);
 
+        state["busy"] = activity.is_busy();
+        state["activity"] = describe_activity(activity);
+
         if (const auto *status_label = main_window->findChild<QLabel *>(
                 QStringLiteral("power_strip_enumeration_status_label")))
         {
-            state["enumeration_in_progress"] = !status_label->text().isEmpty();
             state["enumeration_status"] = to_std(status_label->text());
         }
 
@@ -1035,7 +1061,66 @@ namespace {
         settings.erase("window");
         state["settings"] = std::move(settings);
 
-        return json_content(state);
+        return state;
+    }
+
+    /**
+     * @brief answers once the application has been idle for IDLE_STABLE_POLLS consecutive polls,
+     * or fails after the timeout. The first poll runs after actions deferred by earlier calls
+     * (clicks), so that their effects count.
+     */
+    auto wait_for_idle_tool(QMainWindow *main_window, const std::function<ui_activity()> &activity,
+        const json &arguments, const mcp_completion &complete) -> void
+    {
+        const auto timeout_msec = std::clamp(
+            arguments.value("timeout_ms", DEFAULT_WAIT_TIMEOUT_MSEC), 0, MAX_WAIT_TIMEOUT_MSEC);
+
+        struct wait_state
+        {
+            QElapsedTimer elapsed;
+            int idle_polls = 0;
+        };
+
+        auto state = std::make_shared<wait_state>();
+        state->elapsed.start();
+
+        auto *timer = new QTimer(main_window);
+        timer->setInterval(IDLE_POLL_INTERVAL);
+
+        const auto poll = [main_window, activity, complete, timeout_msec, state, timer]() {
+            const auto current = activity();
+            state->idle_polls = current.is_busy() ? 0 : state->idle_polls + 1;
+
+            const auto waited_msec = state->elapsed.elapsed();
+            if (state->idle_polls >= IDLE_STABLE_POLLS)
+            {
+                timer->stop();
+                timer->deleteLater();
+                complete([main_window, current, waited_msec]() {
+                    return json_content(json{{"idle", true}, {"waited_ms", waited_msec},
+                        {"state", ui_state(main_window, current)}});
+                });
+                return;
+            }
+
+            /**
+             * An idle application still gets its stability poll, also with a timeout of 0.
+             */
+            if (waited_msec >= timeout_msec && current.is_busy())
+            {
+                timer->stop();
+                timer->deleteLater();
+                complete([current, timeout_msec]() -> json {
+                    throw mcp_tool_error("The application is still busy after " +
+                                         std::to_string(timeout_msec) +
+                                         " ms: " + describe_activity(current).dump() +
+                                         ". Call wait_for_idle again or inspect get_ui_state.");
+                });
+            }
+        };
+
+        QObject::connect(timer, &QTimer::timeout, timer, poll);
+        timer->start();
     }
 
     auto list_widgets_tool(QMainWindow *main_window, const json &arguments) -> json
@@ -1138,7 +1223,8 @@ namespace {
     }
 } // namespace
 
-auto register_ui_tools(mcp_server &server, QMainWindow *main_window) -> void
+auto register_ui_tools(
+    mcp_server &server, QMainWindow *main_window, std::function<ui_activity()> activity) -> void
 {
     auto bind = [main_window](json (*tool)(QMainWindow *, const json &)) {
         return [main_window, tool](const json &arguments) { return tool(main_window, arguments); };
@@ -1146,9 +1232,28 @@ auto register_ui_tools(mcp_server &server, QMainWindow *main_window) -> void
 
     server.register_tool({"get_ui_state",
         "Returns the application state as a user would see it: the current page, the rows of "
-        "the visible lists (power strips with connection state, sockets with power state), the "
-        "device enumeration status, open dialogs and the application settings.",
-        {{"type", "object"}, {"properties", json::object()}}, bind(get_ui_state_tool)});
+        "the visible lists (power strips with connection state, sockets with power state), "
+        "whether the application is busy (device enumeration or device operations running), "
+        "open dialogs and the application settings.",
+        {{"type", "object"}, {"properties", json::object()}},
+        [main_window, activity](const json & /*arguments*/) {
+            return json_content(ui_state(main_window, activity()));
+        }});
+
+    server.register_tool({"wait_for_idle",
+        "Waits until the application has settled: no device enumeration and no device "
+        "operation (socket toggle, state read, authentication, timed reset) running. Returns "
+        "the resulting UI state, as get_ui_state does. Call it after click, set_text and "
+        "answer_dialog instead of sleeping. Fails with the remaining activity if the "
+        "application is still busy after timeout_ms.",
+        {{"type", "object"},
+            {"properties",
+                {{"timeout_ms",
+                    {{"type", "integer"}, {"minimum", 0}, {"maximum", MAX_WAIT_TIMEOUT_MSEC},
+                        {"description", "How long to wait at most, default 10000."}}}}}},
+        nullptr, [main_window, activity](const json &arguments, mcp_completion complete) {
+            wait_for_idle_tool(main_window, activity, arguments, complete);
+        }});
 
     server.register_tool({"list_widgets",
         "Lists the readable and interactive widgets (labels, clickable labels, buttons, "

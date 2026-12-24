@@ -32,7 +32,7 @@ public:
 signals:
     auto newPowerStripReceived(std::vector<std::shared_ptr<sokketter::power_strip>> power_strips)
         -> void;
-    auto newStatusReceived(sokketter::enumeration_status status) -> void;
+    auto newStatusReceived(sokketter::enumeration_status status, quint64 generation) -> void;
     auto toggleResetButton(SocketListItem *object, bool is_on) -> void;
 
 protected:
@@ -41,7 +41,7 @@ protected:
 private slots:
     auto onNewPowerStripReceived(std::vector<std::shared_ptr<sokketter::power_strip>> power_strips)
         -> void;
-    auto onNewStatusReceived(sokketter::enumeration_status status) -> void;
+    auto onNewStatusReceived(sokketter::enumeration_status status, quint64 generation) -> void;
     auto onPowerStripClicked(QListWidgetItem *item) -> void;
     auto onSocketClicked(QListWidgetItem *item) -> void;
     auto onSocketResetClicked(SocketListItem *item) -> void;
@@ -57,13 +57,28 @@ private:
     QThreadPool m_device_pool;
 
     /**
+     * @brief generation of the latest device enumeration request and of the latest one that
+     * reported completion. The library runs only the latest of several queued requests, and a
+     * completion of an older run may arrive right before the newer one starts, so enumeration
+     * is in progress exactly while these differ.
+     */
+    quint64 m_enumeration_requested_generation = 0;
+    quint64 m_enumeration_completed_generation = 0;
+
+    /**
+     * @brief number of background device operations (device tasks, socket state reads and
+     * timed socket resets including their waiting time) that have not completed yet.
+     */
+    int m_pending_device_operations = 0;
+
+    /**
      * @brief MCP server for AI-driven UI testing; runs only while enabled in the settings.
      */
     mcp_server *m_mcp_server = nullptr;
 
     auto new_devices_received(std::vector<std::shared_ptr<sokketter::power_strip>> power_strips)
         -> void;
-    auto new_status_received(sokketter::enumeration_status status) -> void;
+    auto new_status_received(sokketter::enumeration_status status, quint64 generation) -> void;
 
     /**
      * @brief runs a blocking device operation on the worker thread and delivers the resulting

@@ -16,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 class QTcpServer;
@@ -32,6 +33,12 @@ class mcp_tool_error : public std::runtime_error
 public:
     using std::runtime_error::runtime_error;
 };
+
+/**
+ * @brief delivers the result of an asynchronous tool call: invoke it exactly once with a function
+ * that produces the content array, or throws mcp_tool_error to report a tool failure.
+ */
+using mcp_completion = std::function<void(std::function<nlohmann::json()> produce)>;
 
 /**
  * @brief a single tool exposed over MCP.
@@ -52,6 +59,15 @@ struct mcp_tool
      * response is only sent once the handler returns. Defer such actions to the event loop.
      */
     std::function<nlohmann::json(const nlohmann::json &arguments)> handler;
+
+    /**
+     * @brief alternative to handler for tools that answer later (e.g. waiting for a condition):
+     * runs on the GUI thread, must return promptly and invoke the completion once, at any later
+     * point from the GUI thread. While the call is pending, the connection does not process
+     * further requests, keeping responses in request order.
+     * @attention such a tool cannot be called within a JSON-RPC batch.
+     */
+    std::function<void(const nlohmann::json &arguments, mcp_completion complete)> async_handler;
 };
 
 /**
@@ -112,6 +128,11 @@ private:
          * @brief closes the connection after a period without incoming data; owned by the socket.
          */
         QTimer *idle_timer = nullptr;
+
+        /**
+         * @brief an asynchronous tool call of this connection has not been answered yet.
+         */
+        bool is_waiting = false;
     };
 
     std::map<QTcpSocket *, connection> m_connections;
@@ -120,6 +141,12 @@ private:
 
     auto on_new_connection() -> void;
     auto on_ready_read(QTcpSocket *socket) -> void;
+
+    /**
+     * @brief serves every complete request buffered for the connection, unless it waits for an
+     * asynchronous tool call.
+     */
+    auto process_buffer(QTcpSocket *socket) -> void;
 
     /**
      * @brief extracts one complete request from the buffer.
@@ -134,6 +161,27 @@ private:
     [[nodiscard]] auto handle_initialize(const nlohmann::json &params) const -> nlohmann::json;
     [[nodiscard]] auto handle_tools_list() const -> nlohmann::json;
     [[nodiscard]] auto handle_tools_call(const nlohmann::json &params) const -> nlohmann::json;
+
+    /**
+     * @brief validates the parameters of a tools/call request.
+     * @return the tool and its arguments object; throws a JSON-RPC error for invalid parameters.
+     */
+    [[nodiscard]] auto find_tool_call(const nlohmann::json &params) const
+        -> std::pair<const mcp_tool *, nlohmann::json>;
+
+    /**
+     * @brief starts the message as an asynchronous tool call if it is a valid tools/call request
+     * of a tool with an asynchronous handler; the response is sent on completion.
+     * @return true if the call was started, false if the message takes the regular path.
+     */
+    auto try_start_async_call(QTcpSocket *socket, const nlohmann::json &message, bool keep_alive)
+        -> bool;
+
+    /**
+     * @brief runs a tool and wraps its content, or its tool-level failure, into a tool result.
+     */
+    static auto run_tool(const std::string &name, const std::function<nlohmann::json()> &produce)
+        -> nlohmann::json;
 
     static auto is_allowed_origin(const QByteArray &origin) -> bool;
     static auto send_response(QTcpSocket *socket, int status, const QByteArray &reason,
