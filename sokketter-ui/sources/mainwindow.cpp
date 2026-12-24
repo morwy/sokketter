@@ -14,6 +14,7 @@
 #include <spdlog/sinks/daily_file_sink.h>
 #include <spdlog/spdlog.h>
 #include <theme_stylesheets.h>
+#include <activity_tracker.h>
 
 #ifdef Q_OS_WIN
 #    include <windows_titlebar_theme.h>
@@ -70,6 +71,7 @@ auto visible_area(const QListWidget *list_widget) -> QSize
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_ui(new Ui::MainWindow)
+    , m_activity(new activity_tracker(this))
 {
     initialize_app_logger();
 
@@ -192,8 +194,6 @@ MainWindow::MainWindow(QWidget *parent)
         repopulate_socket_list();
     });
 
-    m_activity_notifier = new ui_activity_notifier(this);
-    m_device_operations->notifier = m_activity_notifier;
     m_mcp_server_controller = new mcp_server_controller(
         []() {
             const auto &settings = app_settings_storage::instance().get();
@@ -208,12 +208,7 @@ MainWindow::MainWindow(QWidget *parent)
         this);
     register_ui_tools(m_mcp_server_controller->server(), this,
         ui_access{m_ui->stackedWidget, m_ui->power_strip_enumeration_status_label,
-            [this]() {
-                return ui_activity{
-                    m_enumeration_requested_generation != m_enumeration_completed_generation,
-                    m_device_operations->pending};
-            },
-            m_activity_notifier});
+            [activity = m_activity]() { return activity->activity(); }, m_activity});
 
     initialize_settings_page();
     initialize_about_page();
@@ -424,11 +419,9 @@ auto MainWindow::onNewPowerStripReceived(
 auto MainWindow::onNewStatusReceived(sokketter::enumeration_status status, quint64 generation)
     -> void
 {
-    if (status == sokketter::enumeration_status::COMPLETED
-        && generation == m_enumeration_requested_generation)
+    if (status == sokketter::enumeration_status::COMPLETED)
     {
-        m_enumeration_completed_generation = generation;
-        notify_activity_changed();
+        m_activity->end_enumeration(generation);
     }
 
     SPDLOG_LOGGER_INFO(
@@ -481,9 +474,9 @@ auto MainWindow::repopulate_device_list() -> void
 
     /**
      * @brief each request carries its generation into its status callback, so that only the
-     * completion of the latest request ends the enumeration (see m_enumeration_*_generation).
+     * completion of the latest request ends the enumeration (see activity_tracker).
      */
-    const quint64 generation = ++m_enumeration_requested_generation;
+    const quint64 generation = m_activity->begin_enumeration();
 
     if (filter.included_types == sokketter::power_strip_type::UNKNOWN)
     {
@@ -491,10 +484,8 @@ auto MainWindow::repopulate_device_list() -> void
          * With every device type disabled the library searches nothing and reports no status,
          * so the request is complete right away.
          */
-        m_enumeration_completed_generation = generation;
+        m_activity->end_enumeration(generation);
     }
-
-    notify_activity_changed();
 
     sokketter::devices(filter,
         std::bind(&MainWindow::new_devices_received, this, std::placeholders::_1),
@@ -608,7 +599,7 @@ auto MainWindow::refresh_socket_states_async() -> void
         return;
     }
 
-    auto operation = begin_device_operation();
+    auto operation = m_activity->begin_device_operation();
 
     auto *watcher = new QFutureWatcher<std::vector<bool>>(this);
     QObject::connect(watcher, &QFutureWatcher<std::vector<bool>>::finished, this,
@@ -658,7 +649,7 @@ auto MainWindow::refresh_socket_states_async() -> void
 auto MainWindow::run_device_task(std::function<bool()> work, std::function<void(bool)> on_done)
     -> void
 {
-    auto operation = begin_device_operation();
+    auto operation = m_activity->begin_device_operation();
 
     auto *watcher = new QFutureWatcher<bool>(this);
     QObject::connect(watcher, &QFutureWatcher<bool>::finished, this,
@@ -1443,7 +1434,7 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
      * @brief the reset as a whole counts as one device operation, so that the wait between
      * powering off and on again is not mistaken for idleness.
      */
-    auto operation = begin_device_operation();
+    auto operation = m_activity->begin_device_operation();
 
     auto device = m_device;
     QPointer<SocketListItem> guard(item);
@@ -1500,53 +1491,6 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
 auto MainWindow::onResetButtonToggled(SocketListItem *item, bool is_on) -> void
 {
     item->toggle_reset_button_state(is_on);
-}
-
-MainWindow::device_operation::device_operation(
-    const std::shared_ptr<device_operation_count> &count)
-    : m_count(count)
-{
-    ++count->pending;
-    if (count->notifier != nullptr)
-    {
-        emit count->notifier->changed();
-    }
-}
-
-MainWindow::device_operation::~device_operation()
-{
-    end();
-}
-
-auto MainWindow::device_operation::end() -> void
-{
-    if (m_is_ended)
-    {
-        return;
-    }
-
-    m_is_ended = true;
-    if (const auto count = m_count.lock())
-    {
-        --count->pending;
-        if (count->notifier != nullptr)
-        {
-            emit count->notifier->changed();
-        }
-    }
-}
-
-auto MainWindow::begin_device_operation() -> std::shared_ptr<device_operation>
-{
-    return std::make_shared<device_operation>(m_device_operations);
-}
-
-auto MainWindow::notify_activity_changed() -> void
-{
-    if (m_activity_notifier != nullptr)
-    {
-        emit m_activity_notifier->changed();
-    }
 }
 
 auto MainWindow::new_devices_received(

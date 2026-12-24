@@ -32,6 +32,9 @@ set(TESTED_FILES
     ${UI_SOURCES}/app_settings.cpp
     ${UI_SOURCES}/app_settings_storage.h
     ${UI_SOURCES}/app_settings_storage.cpp
+    ${UI_SOURCES}/activity.h
+    ${UI_SOURCES}/activity_tracker.h
+    ${UI_SOURCES}/activity_tracker.cpp
     ${UI_SOURCES}/Qt/EmptyPowerStripListItem.h
     ${UI_SOURCES}/Qt/EmptyPowerStripListItem.cpp
     ${UI_SOURCES}/Qt/EmptyPowerStripListItem.ui
