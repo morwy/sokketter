@@ -460,6 +460,22 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         }
     }
 
+    /**
+     * @brief DNS rebinding protection for clients that send no Origin: a host name an attacker
+     * pointed at 127.0.0.1 still shows in the Host header. Requests without one (allowed before
+     * HTTP/1.1) cannot come from a browser, which always sends it.
+     */
+    if (const auto it = request.headers.find("host"); it != request.headers.end())
+    {
+        if (!is_allowed_host(it->second))
+        {
+            SPDLOG_LOGGER_WARN(APP_LOGGER, "MCP server rejected a request for host '{}'.",
+                it->second.toStdString());
+            send_response(socket, 403, "Forbidden", "text/plain", "Host is not allowed.", false);
+            return;
+        }
+    }
+
     const auto path = request.path.split('?').value(0);
     if (path != MCP_PATH)
     {
@@ -476,6 +492,25 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         send_response(socket, 405, "Method Not Allowed", "text/plain", "Only POST is supported.",
             keep_alive, {{"Allow", "POST"}});
         return;
+    }
+
+    /**
+     * @brief clients send the negotiated version with every request after initialization; the
+     * transport specification requires 400 for one the server does not support. Without the
+     * header an older client (2025-03-26) is assumed, which is supported.
+     */
+    if (const auto it = request.headers.find("mcp-protocol-version"); it != request.headers.end())
+    {
+        const auto version = it->second.toStdString();
+        if (std::find(SUPPORTED_PROTOCOL_VERSIONS.begin(), SUPPORTED_PROTOCOL_VERSIONS.end(),
+                version) == SUPPORTED_PROTOCOL_VERSIONS.end())
+        {
+            const auto response = make_error(nullptr, jsonrpc_code::INVALID_REQUEST,
+                "Unsupported MCP protocol version: " + version);
+            send_response(socket, 400, "Bad Request", "application/json",
+                QByteArray::fromStdString(response.dump()), keep_alive);
+            return;
+        }
     }
 
     nlohmann::json message;
@@ -860,8 +895,24 @@ auto mcp_server::is_allowed_origin(const QByteArray &origin) -> bool
     }
 
     const QUrl url(QString::fromLatin1(origin));
-    const auto host = url.host().toLower();
-    return host == "localhost" || host == "127.0.0.1" || host == "::1";
+    return is_loopback_host(url.host());
+}
+
+auto mcp_server::is_loopback_host(const QString &host) -> bool
+{
+    const auto lower = host.toLower();
+    return lower == "localhost" || lower == "127.0.0.1" || lower == "::1";
+}
+
+auto mcp_server::is_allowed_host(const QByteArray &host) -> bool
+{
+    /**
+     * Parsed as the authority of a URL, which handles the optional port and bracketed IPv6
+     * addresses; anything else (a path, credentials) makes it no plain host and is refused.
+     */
+    const QUrl url(QStringLiteral("http://") + QString::fromLatin1(host));
+    return url.isValid() && url.userInfo().isEmpty() && url.path().isEmpty() && !url.hasQuery() &&
+           !url.hasFragment() && is_loopback_host(url.host());
 }
 
 auto mcp_server::send_response(QTcpSocket *socket, int status, const QByteArray &reason,

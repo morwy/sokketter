@@ -68,7 +68,11 @@ namespace {
         const std::map<std::string, std::string> &headers = {}, const std::string &method = "POST",
         const std::string &path = "/mcp") -> QByteArray
     {
-        std::string request = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+        std::string request = method + " " + path + " HTTP/1.1\r\n";
+        if (headers.count("Host") == 0)
+        {
+            request += "Host: 127.0.0.1\r\n";
+        }
         request +=
             "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n";
         for (const auto &[name, value] : headers)
@@ -684,4 +688,42 @@ TEST_F(mcp_server_test, stopped_server_reports_no_port)
 
     EXPECT_FALSE(m_server.is_running());
     EXPECT_EQ(m_server.port(), 0);
+}
+
+TEST_F(mcp_server_test, only_loopback_hosts_are_served)
+{
+    const auto statuses = run_client([port = m_port]() {
+        std::vector<int> result;
+        for (const auto *host : {"localhost", "localhost:48765", "127.0.0.1:1", "[::1]:48765",
+                 "LOCALHOST", "evil.example", "localhost.evil.example:48765", "user@localhost",
+                 "localhost/path", ""})
+        {
+            test_client client(port);
+            const auto response =
+                client.request(make_request(make_rpc(1, "ping").dump(), {{"Host", host}}));
+            result.push_back(response.has_value() ? response->status : 0);
+        }
+
+        return result;
+    });
+
+    EXPECT_EQ(statuses, (std::vector<int>{200, 200, 200, 200, 200, 403, 403, 403, 403, 403}));
+}
+
+TEST_F(mcp_server_test, unsupported_protocol_versions_are_refused)
+{
+    const auto [supported, unsupported] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = client.request(
+            make_request(make_rpc(1, "ping").dump(), {{"MCP-Protocol-Version", "2025-06-18"}}));
+        auto second = client.request(
+            make_request(make_rpc(2, "ping").dump(), {{"MCP-Protocol-Version", "1999-01-01"}}));
+        return std::make_pair(first, second);
+    });
+
+    ASSERT_TRUE(supported.has_value());
+    EXPECT_EQ(supported->status, 200);
+    ASSERT_TRUE(unsupported.has_value());
+    EXPECT_EQ(unsupported->status, 400);
+    EXPECT_EQ(unsupported->as_json()["error"]["code"], -32600);
 }

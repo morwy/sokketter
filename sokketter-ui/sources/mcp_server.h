@@ -194,7 +194,14 @@ private:
     static auto run_tool(const std::string &name, const std::function<nlohmann::json()> &produce)
         -> nlohmann::json;
 
+    static auto is_loopback_host(const QString &host) -> bool;
     static auto is_allowed_origin(const QByteArray &origin) -> bool;
+
+    /**
+     * @param host value of the Host header: a host name or address with an optional port, IPv6
+     * addresses in brackets.
+     */
+    static auto is_allowed_host(const QByteArray &host) -> bool;
     static auto send_response(QTcpSocket *socket, int status, const QByteArray &reason,
         const QByteArray &content_type, const QByteArray &body, bool keep_alive,
         const std::map<QByteArray, QByteArray> &extra_headers = {}) -> void;
