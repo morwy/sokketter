@@ -66,7 +66,7 @@ claude mcp add --transport http sokketter http://127.0.0.1:48765/mcp
 
 | Tool            | Purpose                                                                                                   |
 | --------------- | --------------------------------------------------------------------------------------------------------- |
-| `get_ui_state`  | Current page, rows of the visible lists (devices with connectivity, sockets with power state), `busy` state, dialogs, settings. |
+| `get_ui_state`  | Current page, rows of the visible lists (devices with connectivity, sockets with power state), `busy` state, dialogs; settings with `include_settings`. |
 | `wait_for_idle` | Waits until no device enumeration or device operation runs (default at most 10 s, `timeout_ms`), then returns the state. |
 | `list_widgets`  | Readable and interactive widgets of every open window with object names, texts and states; positions and sizes with `include_geometry`.                |
 | `click`         | Clicks a widget by object name, a list row (`list` + `row`, or `list` + `id` for a device), or a widget inside a row. |

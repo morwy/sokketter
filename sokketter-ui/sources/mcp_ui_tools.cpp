@@ -1090,7 +1090,32 @@ namespace {
             {"device_operations", activity.pending_device_operations}};
     }
 
-    auto ui_state(QMainWindow *main_window, const ui_activity &activity) -> json
+    /**
+     * @return the object names of all pages, comma-separated. They do not change at runtime, so
+     * the tool description carries them once instead of every state report.
+     */
+    auto page_names(QMainWindow *main_window) -> std::string
+    {
+        std::string names;
+        if (const auto *stacked_widget =
+                main_window->findChild<QStackedWidget *>(QStringLiteral("stackedWidget")))
+        {
+            for (int index = 0; index < stacked_widget->count(); ++index)
+            {
+                names += (names.empty() ? "" : ", ") +
+                         to_std(stacked_widget->widget(index)->objectName());
+            }
+        }
+
+        return names;
+    }
+
+    /**
+     * @param include_settings adds the application settings; rarely needed after an action, so
+     * they are only sent on request.
+     */
+    auto ui_state(QMainWindow *main_window, const ui_activity &activity, bool include_settings)
+        -> json
     {
         json state;
         state["window"] = {{"title", to_std(main_window->windowTitle())},
@@ -1098,17 +1123,6 @@ namespace {
             {"minimized", main_window->isMinimized()}};
 
         state["current_page"] = current_page_name(main_window);
-
-        auto pages = json::array();
-        if (const auto *stacked_widget =
-                main_window->findChild<QStackedWidget *>(QStringLiteral("stackedWidget")))
-        {
-            for (int index = 0; index < stacked_widget->count(); ++index)
-            {
-                pages.push_back(to_std(stacked_widget->widget(index)->objectName()));
-            }
-        }
-        state["pages"] = std::move(pages);
 
         state["busy"] = activity.is_busy();
         state["activity"] = describe_activity(activity);
@@ -1139,9 +1153,12 @@ namespace {
         }
         state["dialogs"] = std::move(dialogs);
 
-        json settings = app_settings_storage::instance().get();
-        settings.erase("window");
-        state["settings"] = std::move(settings);
+        if (include_settings)
+        {
+            json settings = app_settings_storage::instance().get();
+            settings.erase("window");
+            state["settings"] = std::move(settings);
+        }
 
         return state;
     }
@@ -1156,6 +1173,7 @@ namespace {
     {
         const auto timeout_msec = std::clamp(
             arguments.value("timeout_ms", DEFAULT_WAIT_TIMEOUT_MSEC), 0, MAX_WAIT_TIMEOUT_MSEC);
+        const bool include_settings = arguments.value("include_settings", false);
 
         struct wait_state
         {
@@ -1169,7 +1187,8 @@ namespace {
         auto *timer = new QTimer(main_window);
         timer->setInterval(IDLE_POLL_INTERVAL);
 
-        const auto poll = [main_window, activity, complete, timeout_msec, state, timer]() {
+        const auto poll = [main_window, activity, complete, timeout_msec, include_settings, state,
+                              timer]() {
             const auto current = activity();
             state->idle_polls = current.is_busy() ? 0 : state->idle_polls + 1;
 
@@ -1178,9 +1197,9 @@ namespace {
             {
                 timer->stop();
                 timer->deleteLater();
-                complete([main_window, current, waited_msec]() {
+                complete([main_window, current, waited_msec, include_settings]() {
                     return json_content(json{{"idle", true}, {"waited_ms", waited_msec},
-                        {"state", ui_state(main_window, current)}});
+                        {"state", ui_state(main_window, current, include_settings)}});
                 });
                 return;
             }
@@ -1316,14 +1335,20 @@ auto register_ui_tools(
         return [main_window, tool](const json &arguments) { return tool(main_window, arguments); };
     };
 
+    const json include_settings_schema = {{"type", "boolean"},
+        {"description", "Also return the application settings (sokketter-ui.json), default "
+                        "false."}};
+
     server.register_tool({"get_ui_state",
-        "Returns the application state as a user would see it: the current page, the rows of "
-        "the visible lists (power strips with connection state, sockets with power state), "
-        "whether the application is busy (device enumeration or device operations running), "
-        "open dialogs and the application settings.",
-        {{"type", "object"}, {"properties", json::object()}},
-        [main_window, activity](const json & /*arguments*/) {
-            return json_content(ui_state(main_window, activity()));
+        "Returns the application state as a user would see it: the current page (one of: " +
+            page_names(main_window) +
+            "), the rows of the visible lists (power strips with connection state, sockets with "
+            "power state), whether the application is busy (device enumeration or device "
+            "operations running) and open dialogs.",
+        {{"type", "object"}, {"properties", {{"include_settings", include_settings_schema}}}},
+        [main_window, activity](const json &arguments) {
+            return json_content(
+                ui_state(main_window, activity(), arguments.value("include_settings", false)));
         }});
 
     server.register_tool({"wait_for_idle",
@@ -1335,8 +1360,9 @@ auto register_ui_tools(
         {{"type", "object"},
             {"properties",
                 {{"timeout_ms",
-                    {{"type", "integer"}, {"minimum", 0}, {"maximum", MAX_WAIT_TIMEOUT_MSEC},
-                        {"description", "How long to wait at most, default 10000."}}}}}},
+                     {{"type", "integer"}, {"minimum", 0}, {"maximum", MAX_WAIT_TIMEOUT_MSEC},
+                         {"description", "How long to wait at most, default 10000."}}},
+                    {"include_settings", include_settings_schema}}}},
         nullptr, [main_window, activity](const json &arguments, mcp_completion complete) {
             wait_for_idle_tool(main_window, activity, arguments, complete);
         }});
