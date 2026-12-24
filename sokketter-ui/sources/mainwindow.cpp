@@ -193,10 +193,12 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     m_mcp_server = new mcp_server(this);
-    register_ui_tools(*m_mcp_server, this, [this]() {
-        return ui_activity{m_enumeration_requested_generation != m_enumeration_completed_generation,
-            m_pending_device_operations};
-    });
+    register_ui_tools(*m_mcp_server, this,
+        ui_access{m_ui->stackedWidget, m_ui->power_strip_enumeration_status_label, [this]() {
+                      return ui_activity{
+                          m_enumeration_requested_generation != m_enumeration_completed_generation,
+                          m_pending_device_operations};
+                  }});
 
     initialize_settings_page();
     initialize_about_page();

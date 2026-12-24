@@ -491,8 +491,7 @@ namespace {
             const auto state = socket->state();
             description["powered_on"] = state.has_value() ? json(state.value()) : json(nullptr);
 
-            if (const auto *reset_button =
-                    socket->findChild<QPushButton *>(QStringLiteral("configurable_reset_button")))
+            if (const auto *reset_button = socket->reset_button())
             {
                 description["reset_button"] = {
                     {"visible", reset_button->isVisible()}, {"enabled", reset_button->isEnabled()}};
@@ -579,28 +578,43 @@ namespace {
         }
     }
 
-    auto current_page_name(QMainWindow *main_window) -> std::string
+    auto current_page_name(const QStackedWidget *pages) -> std::string
     {
-        const auto *stacked_widget =
-            main_window->findChild<QStackedWidget *>(QStringLiteral("stackedWidget"));
-        if (stacked_widget == nullptr || stacked_widget->currentWidget() == nullptr)
+        if (pages == nullptr || pages->currentWidget() == nullptr)
         {
             return {};
         }
 
-        return to_std(stacked_widget->currentWidget()->objectName());
+        return to_std(pages->currentWidget()->objectName());
+    }
+
+    /**
+     * @return the stacked widget the widget sits in and the page of it that holds the widget,
+     * {nullptr, nullptr} if it is on no page.
+     */
+    auto page_of(QWidget *widget) -> std::pair<QStackedWidget *, QWidget *>
+    {
+        for (auto *child = widget; child != nullptr; child = child->parentWidget())
+        {
+            if (auto *pages = qobject_cast<QStackedWidget *>(child->parentWidget()))
+            {
+                return {pages, child};
+            }
+        }
+
+        return {nullptr, nullptr};
     }
 
     /**
      * @brief finds a uniquely named widget across all windows, excluding widgets hosted in list
      * rows (those are addressed with list + row).
      */
-    auto find_named_widget(QMainWindow *main_window, const std::string &name) -> QWidget *
+    auto find_named_widget(const std::string &name) -> QWidget *
     {
         const auto object_name = QString::fromStdString(name);
 
         std::vector<QWidget *> visible_matches;
-        bool has_hidden_match = false;
+        QWidget *hidden_match = nullptr;
 
         for (auto *window : QApplication::topLevelWidgets())
         {
@@ -621,9 +635,9 @@ namespace {
                 {
                     visible_matches.push_back(candidate);
                 }
-                else
+                else if (hidden_match == nullptr)
                 {
-                    has_hidden_match = true;
+                    hidden_match = candidate;
                 }
             }
         }
@@ -638,11 +652,20 @@ namespace {
             throw mcp_tool_error("Widget name '" + name + "' is ambiguous.");
         }
 
-        if (has_hidden_match)
+        if (hidden_match != nullptr)
         {
-            throw mcp_tool_error("Widget '" + name +
-                                 "' exists but is not visible (current page: '" +
-                                 current_page_name(main_window) + "').");
+            /**
+             * Usually the widget is on another page; naming both pages tells how to get there.
+             */
+            const auto [pages, page] = page_of(hidden_match);
+            if (page != nullptr && page != pages->currentWidget())
+            {
+                throw mcp_tool_error("Widget '" + name + "' is on page '" +
+                                     to_std(page->objectName()) + "', the current page is '" +
+                                     current_page_name(pages) + "'.");
+            }
+
+            throw mcp_tool_error("Widget '" + name + "' exists but is not visible.");
         }
 
         throw mcp_tool_error("No widget named '" + name + "'; use list_widgets to see the names.");
@@ -730,10 +753,10 @@ namespace {
                 throw mcp_tool_error("Either 'widget' or 'list' + 'row' must be given.");
             }
 
-            return target{find_named_widget(main_window, widget_name.value())};
+            return target{find_named_widget(widget_name.value())};
         }
 
-        auto *list = qobject_cast<QListWidget *>(find_named_widget(main_window, list_name.value()));
+        auto *list = qobject_cast<QListWidget *>(find_named_widget(list_name.value()));
         if (list == nullptr)
         {
             throw mcp_tool_error("Widget '" + list_name.value() + "' is not a list.");
@@ -1102,17 +1125,12 @@ namespace {
      * @return the object names of all pages, comma-separated. They do not change at runtime, so
      * the tool description carries them once instead of every state report.
      */
-    auto page_names(QMainWindow *main_window) -> std::string
+    auto page_names(const QStackedWidget *pages) -> std::string
     {
         std::string names;
-        if (const auto *stacked_widget =
-                main_window->findChild<QStackedWidget *>(QStringLiteral("stackedWidget")))
+        for (int index = 0; pages != nullptr && index < pages->count(); ++index)
         {
-            for (int index = 0; index < stacked_widget->count(); ++index)
-            {
-                names += (names.empty() ? "" : ", ") +
-                         to_std(stacked_widget->widget(index)->objectName());
-            }
+            names += (names.empty() ? "" : ", ") + to_std(pages->widget(index)->objectName());
         }
 
         return names;
@@ -1122,23 +1140,22 @@ namespace {
      * @param include_settings adds the application settings; rarely needed after an action, so
      * they are only sent on request.
      */
-    auto ui_state(QMainWindow *main_window, const ui_activity &activity, bool include_settings)
-        -> json
+    auto ui_state(QMainWindow *main_window, const ui_access &access, const ui_activity &activity,
+        bool include_settings) -> json
     {
         json state;
         state["window"] = {{"title", to_std(main_window->windowTitle())},
             {"width", main_window->width()}, {"height", main_window->height()},
             {"minimized", main_window->isMinimized()}};
 
-        state["current_page"] = current_page_name(main_window);
+        state["current_page"] = current_page_name(access.pages);
 
         state["busy"] = activity.is_busy();
         state["activity"] = describe_activity(activity);
 
-        if (const auto *status_label = main_window->findChild<QLabel *>(
-                QStringLiteral("power_strip_enumeration_status_label")))
+        if (access.enumeration_status != nullptr)
         {
-            state["enumeration_status"] = to_std(status_label->text());
+            state["enumeration_status"] = to_std(access.enumeration_status->text());
         }
 
         json lists = json::object();
@@ -1176,7 +1193,7 @@ namespace {
      * or fails after the timeout. The first poll runs after actions deferred by earlier calls
      * (clicks), so that their effects count.
      */
-    auto wait_for_idle_tool(QMainWindow *main_window, const std::function<ui_activity()> &activity,
+    auto wait_for_idle_tool(QMainWindow *main_window, const ui_access &access,
         const json &arguments, const mcp_completion &complete) -> void
     {
         const auto timeout_msec = std::clamp(
@@ -1195,9 +1212,9 @@ namespace {
         auto *timer = new QTimer(main_window);
         timer->setInterval(IDLE_POLL_INTERVAL);
 
-        const auto poll = [main_window, activity, complete, timeout_msec, include_settings, state,
+        const auto poll = [main_window, access, complete, timeout_msec, include_settings, state,
                               timer]() {
-            const auto current = activity();
+            const auto current = access.activity();
             state->idle_polls = current.is_busy() ? 0 : state->idle_polls + 1;
 
             const auto waited_msec = state->elapsed.elapsed();
@@ -1205,9 +1222,9 @@ namespace {
             {
                 timer->stop();
                 timer->deleteLater();
-                complete([main_window, current, waited_msec, include_settings]() {
+                complete([main_window, access, current, waited_msec, include_settings]() {
                     return json_content(json{{"idle", true}, {"waited_ms", waited_msec},
-                        {"state", ui_state(main_window, current, include_settings)}});
+                        {"state", ui_state(main_window, access, current, include_settings)}});
                 });
                 return;
             }
@@ -1232,7 +1249,8 @@ namespace {
         timer->start();
     }
 
-    auto list_widgets_tool(QMainWindow *main_window, const json &arguments) -> json
+    auto list_widgets_tool(
+        QMainWindow *main_window, const QStackedWidget *pages, const json &arguments) -> json
     {
         const bool include_hidden = arguments.value("include_hidden", false);
         const describe_options options{arguments.value("include_geometry", false)};
@@ -1261,7 +1279,7 @@ namespace {
                 {"title", to_std(window->windowTitle())}, {"widgets", std::move(widgets)}};
             if (window == main_window)
             {
-                description["current_page"] = current_page_name(main_window);
+                description["current_page"] = current_page_name(pages);
             }
 
             windows.push_back(std::move(description));
@@ -1277,7 +1295,7 @@ namespace {
         QWidget *widget = nullptr;
         if (const auto name = optional_string(arguments, "widget"); name.has_value())
         {
-            widget = find_named_widget(main_window, name.value());
+            widget = find_named_widget(name.value());
         }
         else if (auto *modal = QApplication::activeModalWidget())
         {
@@ -1366,8 +1384,7 @@ namespace {
     }
 } // namespace
 
-auto register_ui_tools(
-    mcp_server &server, QMainWindow *main_window, std::function<ui_activity()> activity) -> void
+auto register_ui_tools(mcp_server &server, QMainWindow *main_window, ui_access access) -> void
 {
     auto bind = [main_window](json (*tool)(QMainWindow *, const json &)) {
         return [main_window, tool](const json &arguments) { return tool(main_window, arguments); };
@@ -1379,14 +1396,14 @@ auto register_ui_tools(
 
     server.register_tool({"get_ui_state",
         "Returns the application state as a user would see it: the current page (one of: " +
-            page_names(main_window) +
+            page_names(access.pages) +
             "), the rows of the visible lists (power strips with connection state, sockets with "
             "power state), whether the application is busy (device enumeration or device "
             "operations running) and open dialogs.",
         {{"type", "object"}, {"properties", {{"include_settings", include_settings_schema}}}},
-        [main_window, activity](const json &arguments) {
-            return json_content(
-                ui_state(main_window, activity(), arguments.value("include_settings", false)));
+        [main_window, access](const json &arguments) {
+            return json_content(ui_state(main_window, access, access.activity(),
+                arguments.value("include_settings", false)));
         }});
 
     server.register_tool({"wait_for_idle",
@@ -1401,8 +1418,8 @@ auto register_ui_tools(
                      {{"type", "integer"}, {"minimum", 0}, {"maximum", MAX_WAIT_TIMEOUT_MSEC},
                          {"description", "How long to wait at most, default 10000."}}},
                     {"include_settings", include_settings_schema}}}},
-        nullptr, [main_window, activity](const json &arguments, mcp_completion complete) {
-            wait_for_idle_tool(main_window, activity, arguments, complete);
+        nullptr, [main_window, access](const json &arguments, mcp_completion complete) {
+            wait_for_idle_tool(main_window, access, arguments, complete);
         }});
 
     server.register_tool({"list_widgets",
@@ -1418,7 +1435,8 @@ auto register_ui_tools(
                         {{"type", "boolean"},
                             {"description", "Also report each widget's position and size within "
                                             "its window (logical pixels), for layout checks."}}}}}},
-        bind(list_widgets_tool)});
+        [main_window, pages = access.pages](
+            const json &arguments) { return list_widgets_tool(main_window, pages, arguments); }});
 
     auto click_properties = target_schema_properties();
     click_properties["double_click"] = {{"type", "boolean"},

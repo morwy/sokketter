@@ -10,6 +10,8 @@
 
 #include <optional>
 
+class QPushButton;
+
 namespace Ui {
     class SocketListItem;
 }
@@ -34,6 +36,11 @@ public:
      * @brief last power state rendered by set_state; empty until the state was first read.
      */
     auto state() const -> std::optional<bool>;
+
+    /**
+     * @brief the button that power-cycles the socket; hidden unless a reset time is configured.
+     */
+    auto reset_button() const -> const QPushButton *;
 
     auto toggle_reset_button_state(const bool is_enabled) -> void;
 

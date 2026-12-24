@@ -104,6 +104,11 @@ auto SocketListItem::state() const -> std::optional<bool>
     return m_state;
 }
 
+auto SocketListItem::reset_button() const -> const QPushButton *
+{
+    return m_ui->configurable_reset_button;
+}
+
 void SocketListItem::toggle_reset_button_state(const bool is_enabled)
 {
     m_ui->configurable_reset_button->setEnabled(is_enabled);
