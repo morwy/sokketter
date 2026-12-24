@@ -178,6 +178,24 @@ namespace {
     /**
      * @brief visible top-level windows, the main window first.
      */
+    /**
+     * @brief whether a top-level widget is a window a user works with (a dialog, a message box,
+     * another window) rather than a transient one: tooltips, open menus and combo box popups are
+     * top-level windows as well, but they are neither dialogs nor something to answer.
+     */
+    auto is_user_window(const QWidget *widget) -> bool
+    {
+        switch (widget->windowType())
+        {
+        case Qt::Window:
+        case Qt::Dialog:
+        case Qt::Sheet:
+            return true;
+        default:
+            return false;
+        }
+    }
+
     auto visible_windows(QMainWindow *main_window) -> std::vector<QWidget *>
     {
         std::vector<QWidget *> windows;
@@ -188,7 +206,8 @@ namespace {
 
         for (auto *widget : QApplication::topLevelWidgets())
         {
-            if (widget != main_window && widget->isVisible() && widget->isWindow())
+            if (widget != main_window && widget->isVisible() && widget->isWindow() &&
+                is_user_window(widget))
             {
                 windows.push_back(widget);
             }

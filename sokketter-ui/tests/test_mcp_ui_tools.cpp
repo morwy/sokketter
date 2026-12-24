@@ -8,15 +8,18 @@
 
 #include <gtest/gtest.h>
 
+#include <QApplication>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTimer>
+#include <QToolTip>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -544,6 +547,46 @@ TEST_F(mcp_ui_tools_test, dialogs_are_reported_block_the_window_and_can_be_answe
     EXPECT_TRUE(results[5].as_json()["state"]["dialogs"].empty()) << results[5].text;
 
     EXPECT_EQ(m_window.events, (std::vector<std::string>{"answered no"}));
+}
+
+TEST_F(mcp_ui_tools_test, tooltips_and_menus_are_not_reported_as_dialogs)
+{
+    QToolTip::showText(m_window.mapToGlobal(QPoint(10, 10)), "A tooltip", &m_window);
+    QMenu menu(&m_window);
+    menu.addAction("An action");
+    menu.popup(m_window.mapToGlobal(QPoint(20, 20)));
+
+    /**
+     * Makes sure the test shows what it means to: both are visible top-level windows.
+     */
+    std::vector<Qt::WindowType> transient_windows;
+    for (const auto *widget : QApplication::topLevelWidgets())
+    {
+        if (widget->isVisible() && widget != &m_window)
+        {
+            transient_windows.push_back(widget->windowType());
+        }
+    }
+    ASSERT_NE(std::find(transient_windows.begin(), transient_windows.end(), Qt::ToolTip),
+        transient_windows.end());
+    ASSERT_NE(std::find(transient_windows.begin(), transient_windows.end(), Qt::Popup),
+        transient_windows.end());
+
+    const auto [state, widgets, answer] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = call_tool(client, "get_ui_state");
+        auto second = call_tool(client, "list_widgets");
+        auto third = call_tool(client, "answer_dialog", {{"button", "OK"}});
+        return std::make_tuple(first, second, third);
+    });
+
+    menu.hide();
+    QToolTip::hideText();
+
+    EXPECT_TRUE(state.as_json()["dialogs"].empty()) << state.text;
+    EXPECT_EQ(widgets.as_json().size(), 1U) << widgets.text;
+    EXPECT_TRUE(answer.is_error);
+    EXPECT_EQ(answer.text, "No dialog is open.");
 }
 
 TEST_F(mcp_ui_tools_test, clicks_are_checked_again_when_they_run)
