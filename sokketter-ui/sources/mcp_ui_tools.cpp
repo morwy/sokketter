@@ -212,6 +212,13 @@ namespace {
                qobject_cast<const QAbstractSpinBox *>(widget) != nullptr;
     }
 
+    auto geometry_of(const QWidget *widget) -> json
+    {
+        const QPoint position = widget->mapTo(widget->window(), QPoint(0, 0));
+        return json{{"x", position.x()}, {"y", position.y()}, {"width", widget->width()},
+            {"height", widget->height()}};
+    }
+
     /**
      * @brief what widget descriptions include beyond the always-present fields.
      */
@@ -236,9 +243,7 @@ namespace {
             /**
              * Position within the window (logical pixels), so layout issues can be checked.
              */
-            const QPoint position = widget->mapTo(widget->window(), QPoint(0, 0));
-            description["geometry"] = {{"x", position.x()}, {"y", position.y()},
-                {"width", widget->width()}, {"height", widget->height()}};
+            description["geometry"] = geometry_of(widget);
         }
 
         if (!widget->isVisible())
@@ -301,21 +306,125 @@ namespace {
         return description;
     }
 
-    /**
-     * @brief describes the interesting widgets hosted in a list row (edit forms).
-     */
-    auto describe_row_children(QWidget *row_widget, const describe_options &options) -> json
+    auto is_header_label(const QWidget *widget) -> bool
     {
-        auto widgets = json::array();
+        return widget->inherits("HeaderLabel") || widget->inherits("Header2Label") ||
+               widget->inherits("SubheaderLabel");
+    }
+
+    auto is_input_widget(const QWidget *widget) -> bool
+    {
+        return qobject_cast<const QLineEdit *>(widget) != nullptr ||
+               qobject_cast<const QTextEdit *>(widget) != nullptr ||
+               qobject_cast<const QComboBox *>(widget) != nullptr ||
+               qobject_cast<const QAbstractSpinBox *>(widget) != nullptr;
+    }
+
+    /**
+     * @brief summarizes a form hosted in a list row (the device configuration forms) as its
+     * title, its input fields and its other controls. A field is reported as its object name
+     * (for set_text), the caption label preceding it and its value; flags only appear when they
+     * deviate from an editable field. Labels that only lay out the form are folded into the
+     * fields, which keeps the result a fraction of a full widget description.
+     */
+    auto describe_form(QWidget *row_widget, const describe_options &options, json &description)
+        -> void
+    {
+        auto fields = json::array();
+        auto controls = json::array();
+        auto texts = json::array();
+        std::optional<std::string> caption;
+
+        auto flush_caption = [&]() {
+            if (caption.has_value())
+            {
+                texts.push_back(caption.value());
+                caption.reset();
+            }
+        };
+
         for (auto *child : row_widget->findChildren<QWidget *>())
         {
-            if (!is_internal_widget(child) && is_interesting_widget(child) && child->isVisible())
+            if (is_internal_widget(child) || !child->isVisible())
             {
-                widgets.push_back(describe_widget(child, options));
+                continue;
+            }
+
+            if (is_input_widget(child))
+            {
+                json field{{"name", to_std(child->objectName())},
+                    {"value", widget_text(child).value_or("")}};
+                if (caption.has_value())
+                {
+                    field["label"] = caption.value();
+                    caption.reset();
+                }
+
+                if (!child->isEnabled())
+                {
+                    field["enabled"] = false;
+                }
+
+                if (const auto *line_edit = qobject_cast<const QLineEdit *>(child))
+                {
+                    if (line_edit->isReadOnly())
+                    {
+                        field["read_only"] = true;
+                    }
+
+                    if (line_edit->echoMode() != QLineEdit::Normal)
+                    {
+                        field["password"] = true;
+                    }
+                }
+
+                if (options.include_geometry)
+                {
+                    field["geometry"] = geometry_of(child);
+                }
+
+                fields.push_back(std::move(field));
+                continue;
+            }
+
+            if (qobject_cast<QAbstractButton *>(child) != nullptr ||
+                child->inherits("ClickableLabel"))
+            {
+                flush_caption();
+                controls.push_back(describe_widget(child, options));
+                continue;
+            }
+
+            if (const auto *label = qobject_cast<QLabel *>(child);
+                label != nullptr && !label->text().isEmpty())
+            {
+                if (is_header_label(child) && !description.contains("title"))
+                {
+                    description["title"] = to_std(label->text());
+                    continue;
+                }
+
+                /**
+                 * Any other label captions the next field; one that is not followed by a field
+                 * is plain text of the form (e.g. a hint) and reported as such.
+                 */
+                flush_caption();
+                caption = to_std(label->text());
             }
         }
 
-        return widgets;
+        flush_caption();
+
+        description["fields"] = std::move(fields);
+        if (!controls.empty())
+        {
+            description["controls"] = std::move(controls);
+        }
+
+        if (!texts.empty())
+        {
+            description["texts"] = std::move(texts);
+        }
     }
 
     auto describe_row(QListWidget *list, int row, const describe_options &options) -> json
@@ -399,7 +508,7 @@ namespace {
         }
 
         description["kind"] = row_widget->metaObject()->className();
-        description["widgets"] = describe_row_children(row_widget, options);
+        describe_form(row_widget, options, description);
         return description;
     }
 
