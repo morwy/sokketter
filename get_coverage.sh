@@ -16,7 +16,7 @@ ctest --output-on-failure --test-dir "$build_directory"
 
 lcov --capture --directory "$build_directory" --output-file "$build_directory/coverage.info" --keep-going
 
-lcov --remove "$build_directory/coverage.info" "/Applications/*" "v1/*" "*gtest*" "googlemock/*" "$current_directory/third-party/*" "$build_directory/_deps/*" "$current_directory/sokketter-cli/tests/*" --output-file "$build_directory/coverage.filtered.info" --keep-going
+lcov --remove "$build_directory/coverage.info" "/Applications/*" "v1/*" "*gtest*" "googlemock/*" "$current_directory/third-party/*" "$build_directory/_deps/*" "$current_directory/sokketter-cli/tests/*" "$current_directory/sokketter-ui/tests/*" --output-file "$build_directory/coverage.filtered.info" --keep-going
 
 genhtml "$build_directory/coverage.filtered.info" --output-directory "$build_directory/coverage_report" --keep-going
 
