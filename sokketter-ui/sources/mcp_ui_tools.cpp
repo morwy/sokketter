@@ -212,19 +212,34 @@ namespace {
                qobject_cast<const QAbstractSpinBox *>(widget) != nullptr;
     }
 
-    auto describe_row(QListWidget *list, int row) -> json;
+    /**
+     * @brief what widget descriptions include beyond the always-present fields.
+     */
+    struct describe_options
+    {
+        /**
+         * @brief position and size within the window; only needed for layout checks, so it is
+         * opt-in to keep the frequent state reads small.
+         */
+        bool include_geometry = false;
+    };
 
-    auto describe_widget(QWidget *widget) -> json
+    auto describe_row(QListWidget *list, int row, const describe_options &options) -> json;
+
+    auto describe_widget(QWidget *widget, const describe_options &options = {}) -> json
     {
         json description{{"name", to_std(widget->objectName())},
             {"class", widget->metaObject()->className()}, {"enabled", widget->isEnabled()}};
 
-        /**
-         * Position within the window (logical pixels), so layout issues can be checked.
-         */
-        const QPoint position = widget->mapTo(widget->window(), QPoint(0, 0));
-        description["geometry"] = {{"x", position.x()}, {"y", position.y()},
-            {"width", widget->width()}, {"height", widget->height()}};
+        if (options.include_geometry)
+        {
+            /**
+             * Position within the window (logical pixels), so layout issues can be checked.
+             */
+            const QPoint position = widget->mapTo(widget->window(), QPoint(0, 0));
+            description["geometry"] = {{"x", position.x()}, {"y", position.y()},
+                {"width", widget->width()}, {"height", widget->height()}};
+        }
 
         if (!widget->isVisible())
         {
@@ -236,7 +251,8 @@ namespace {
             description["clickable"] = true;
         }
 
-        if (const auto text = widget_text(widget); text.has_value())
+        const auto text = widget_text(widget);
+        if (text.has_value())
         {
             description["text"] = text.value();
         }
@@ -261,9 +277,14 @@ namespace {
             }
         }
 
-        if (!widget->toolTip().isEmpty())
+        /**
+         * A tooltip that only repeats the visible text (e.g. a status label mirroring its text
+         * for when it is cut off) carries no information.
+         */
+        if (const auto tooltip = to_std(widget->toolTip());
+            !tooltip.empty() && tooltip != text.value_or(""))
         {
-            description["tooltip"] = to_std(widget->toolTip());
+            description["tooltip"] = tooltip;
         }
 
         if (auto *list = qobject_cast<QListWidget *>(widget))
@@ -271,7 +292,7 @@ namespace {
             auto rows = json::array();
             for (int row = 0; row < list->count(); ++row)
             {
-                rows.push_back(describe_row(list, row));
+                rows.push_back(describe_row(list, row, options));
             }
 
             description["rows"] = std::move(rows);
@@ -283,21 +304,21 @@ namespace {
     /**
      * @brief describes the interesting widgets hosted in a list row (edit forms).
      */
-    auto describe_row_children(QWidget *row_widget) -> json
+    auto describe_row_children(QWidget *row_widget, const describe_options &options) -> json
     {
         auto widgets = json::array();
         for (auto *child : row_widget->findChildren<QWidget *>())
         {
             if (!is_internal_widget(child) && is_interesting_widget(child) && child->isVisible())
             {
-                widgets.push_back(describe_widget(child));
+                widgets.push_back(describe_widget(child, options));
             }
         }
 
         return widgets;
     }
 
-    auto describe_row(QListWidget *list, int row) -> json
+    auto describe_row(QListWidget *list, int row, const describe_options &options) -> json
     {
         auto *item = list->item(row);
         json description{{"row", row}};
@@ -378,7 +399,7 @@ namespace {
         }
 
         description["kind"] = row_widget->metaObject()->className();
-        description["widgets"] = describe_row_children(row_widget);
+        description["widgets"] = describe_row_children(row_widget, options);
         return description;
     }
 
@@ -911,6 +932,7 @@ namespace {
     auto list_widgets_tool(QMainWindow *main_window, const json &arguments) -> json
     {
         const bool include_hidden = arguments.value("include_hidden", false);
+        const describe_options options{arguments.value("include_geometry", false)};
 
         auto windows = json::array();
         for (auto *window : visible_windows(main_window))
@@ -929,7 +951,7 @@ namespace {
                     continue;
                 }
 
-                widgets.push_back(describe_widget(widget));
+                widgets.push_back(describe_widget(widget, options));
             }
 
             json description{{"window", to_std(window->objectName())},
@@ -1026,8 +1048,12 @@ auto register_ui_tools(mcp_server &server, QMainWindow *main_window) -> void
         {{"type", "object"},
             {"properties",
                 {{"include_hidden",
-                    {{"type", "boolean"},
-                        {"description", "Also list widgets of the pages that are not shown."}}}}}},
+                     {{"type", "boolean"},
+                         {"description", "Also list widgets of the pages that are not shown."}}},
+                    {"include_geometry",
+                        {{"type", "boolean"},
+                            {"description", "Also report each widget's position and size within "
+                                            "its window (logical pixels), for layout checks."}}}}}},
         bind(list_widgets_tool)});
 
     auto click_properties = target_schema_properties();

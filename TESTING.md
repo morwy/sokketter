@@ -67,7 +67,7 @@ claude mcp add --transport http sokketter http://127.0.0.1:48765/mcp
 | Tool            | Purpose                                                                                                   |
 | --------------- | --------------------------------------------------------------------------------------------------------- |
 | `get_ui_state`  | Current page, rows of the visible lists (devices with connectivity, sockets with power state), dialogs, settings. |
-| `list_widgets`  | Readable and interactive widgets of every open window with object names, texts and states.                |
+| `list_widgets`  | Readable and interactive widgets of every open window with object names, texts and states; positions and sizes with `include_geometry`.                |
 | `click`         | Clicks a widget by object name, a list row (`list` + `row`), or a widget inside a row.                    |
 | `set_text`      | Types into a text field, optionally pressing Enter (`submit`).                                            |
 | `answer_dialog` | Clicks a button of the open dialog by its text (e.g. `Yes` / `No`).                                       |
