@@ -10,24 +10,24 @@ file(GLOB_RECURSE TEST_FOLDER_FILES ${CMAKE_CURRENT_SOURCE_DIR}/*.h ${CMAKE_CURR
 set(UI_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../sources)
 set(THIRD_PARTY ${PROJECT_ROOT_PATH}/third-party)
 set(TESTED_FILES
-    ${UI_SOURCES}/http_server.h
-    ${UI_SOURCES}/http_server.cpp
-    ${UI_SOURCES}/mcp_server.h
-    ${UI_SOURCES}/mcp_server.cpp
-    ${UI_SOURCES}/mcp_server_controller.h
-    ${UI_SOURCES}/mcp_server_controller.cpp
-    ${UI_SOURCES}/mcp_ui_tools.h
-    ${UI_SOURCES}/mcp_ui_tools.cpp
-    ${UI_SOURCES}/mcp_ui_actions.h
-    ${UI_SOURCES}/mcp_ui_actions.cpp
-    ${UI_SOURCES}/mcp_ui_common.h
-    ${UI_SOURCES}/mcp_ui_common.cpp
-    ${UI_SOURCES}/mcp_ui_describe.h
-    ${UI_SOURCES}/mcp_ui_describe.cpp
-    ${UI_SOURCES}/mcp_ui_observe.h
-    ${UI_SOURCES}/mcp_ui_observe.cpp
-    ${UI_SOURCES}/mcp_ui_targets.h
-    ${UI_SOURCES}/mcp_ui_targets.cpp
+    ${UI_SOURCES}/MCP/http_server.h
+    ${UI_SOURCES}/MCP/http_server.cpp
+    ${UI_SOURCES}/MCP/mcp_server.h
+    ${UI_SOURCES}/MCP/mcp_server.cpp
+    ${UI_SOURCES}/MCP/mcp_server_controller.h
+    ${UI_SOURCES}/MCP/mcp_server_controller.cpp
+    ${UI_SOURCES}/MCP/mcp_ui_tools.h
+    ${UI_SOURCES}/MCP/mcp_ui_tools.cpp
+    ${UI_SOURCES}/MCP/mcp_ui_actions.h
+    ${UI_SOURCES}/MCP/mcp_ui_actions.cpp
+    ${UI_SOURCES}/MCP/mcp_ui_common.h
+    ${UI_SOURCES}/MCP/mcp_ui_common.cpp
+    ${UI_SOURCES}/MCP/mcp_ui_describe.h
+    ${UI_SOURCES}/MCP/mcp_ui_describe.cpp
+    ${UI_SOURCES}/MCP/mcp_ui_observe.h
+    ${UI_SOURCES}/MCP/mcp_ui_observe.cpp
+    ${UI_SOURCES}/MCP/mcp_ui_targets.h
+    ${UI_SOURCES}/MCP/mcp_ui_targets.cpp
     ${UI_SOURCES}/app_settings.h
     ${UI_SOURCES}/app_settings.cpp
     ${UI_SOURCES}/app_settings_storage.h
