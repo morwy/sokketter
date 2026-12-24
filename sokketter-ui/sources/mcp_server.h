@@ -160,6 +160,12 @@ private:
     auto process_buffer(QTcpSocket *socket) -> void;
 
     /**
+     * @brief answers a request whose handling failed unexpectedly with 500 and closes the
+     * connection, whose state is no longer trustworthy.
+     */
+    auto fail_connection(QTcpSocket *socket) -> void;
+
+    /**
      * @brief extracts one complete request from the buffer.
      * @return the request once fully received, std::nullopt if more data is needed. An HTTP error
      * response is sent and the socket closed for malformed or oversized requests.

@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -799,4 +800,92 @@ TEST_F(mcp_server_test, notifications_get_no_reply_but_invalid_ones_do)
     ASSERT_TRUE(invalid.has_value());
     EXPECT_EQ(invalid->as_json()["error"]["code"], -32600);
     EXPECT_TRUE(invalid->as_json()["id"].is_null());
+}
+
+TEST_F(mcp_server_test, invalid_utf8_is_answered_instead_of_crashing)
+{
+    const auto [body, header, after] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = client.request(make_request("{\"jsonrpc\": \"\xff\xfe\"}"));
+        auto second = client.request(
+            make_request(make_rpc(1, "ping").dump(), {{"MCP-Protocol-Version", "\xff\xfe"}}));
+        auto third = client.call(make_rpc(2, "ping"));
+        return std::make_tuple(first, second, third);
+    });
+
+    ASSERT_TRUE(body.has_value());
+    EXPECT_EQ(body->status, 400);
+    EXPECT_EQ(body->as_json()["error"]["code"], -32700);
+    ASSERT_TRUE(header.has_value());
+    EXPECT_EQ(header->status, 400);
+    EXPECT_EQ(header->as_json()["error"]["code"], -32600);
+    EXPECT_TRUE(after.contains("result")) << after.dump();
+}
+
+TEST_F(mcp_server_test, deeply_nested_json_is_refused)
+{
+    const auto nested = [](int depth) {
+        return R"({"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":)" +
+               std::string(depth, '[') + std::string(depth, ']') + "}}";
+    };
+
+    const auto [too_deep, at_limit, brackets_in_text, after] = run_client([&, port = m_port]() {
+        test_client client(port);
+        auto first = client.request(make_request(nested(20000)));
+
+        /**
+         * The message and its params take two of the 64 levels.
+         */
+        auto second = client.call(json::parse(nested(62)));
+        auto third = client.call(make_call(2, "echo", {{"text", std::string(1000, '[')}}));
+        auto fourth = client.call(make_rpc(3, "ping"));
+        return std::make_tuple(first, second, third, fourth);
+    });
+
+    ASSERT_TRUE(too_deep.has_value());
+    EXPECT_EQ(too_deep->status, 400);
+    EXPECT_EQ(too_deep->as_json()["error"]["code"], -32600);
+    EXPECT_TRUE(at_limit.contains("result")) << at_limit.dump();
+    EXPECT_EQ(text_of(brackets_in_text), std::string(1000, '['));
+    EXPECT_TRUE(after.contains("result")) << after.dump();
+}
+
+TEST_F(mcp_server_test, unexpected_tool_exceptions_are_tool_errors)
+{
+    m_server.register_tool({"throws_std", "Throws a standard exception.", {{"type", "object"}},
+        [](const json &) -> json { throw std::runtime_error("defect"); }});
+    m_server.register_tool({"throws_anything", "Throws a non-standard exception.",
+        {{"type", "object"}}, [](const json &) -> json { throw 42; }});
+    m_server.register_tool(
+        {"async_throws_std", "Throws before completing.", {{"type", "object"}}, nullptr,
+            [](const json &, const mcp_completion &) { throw std::logic_error("early defect"); }});
+    m_server.register_tool({"async_completion_throws", "Throws while completing.",
+        {{"type", "object"}}, nullptr, [this](const json &, const mcp_completion &complete) {
+            QTimer::singleShot(10, &m_server, [complete]() {
+                complete([]() -> json { throw std::runtime_error("late defect"); });
+            });
+        }});
+
+    const auto responses = run_client([port = m_port]() {
+        test_client client(port);
+        std::vector<json> result;
+        result.push_back(client.call(make_call(1, "throws_std")));
+        result.push_back(client.call(make_call(2, "throws_anything")));
+        result.push_back(client.call(make_call(3, "async_throws_std")));
+        result.push_back(client.call(make_call(4, "async_completion_throws")));
+        result.push_back(client.call(make_rpc(5, "ping")));
+        return result;
+    });
+
+    ASSERT_EQ(responses.size(), 5U);
+    EXPECT_EQ(text_of(responses[0]), "Internal error: defect");
+    EXPECT_EQ(text_of(responses[1]), "Internal error.");
+    EXPECT_EQ(text_of(responses[2]), "Internal error: early defect");
+    EXPECT_EQ(text_of(responses[3]), "Internal error: late defect");
+    for (int index = 0; index < 4; ++index)
+    {
+        EXPECT_TRUE(responses[index]["result"]["isError"].get<bool>()) << responses[index].dump();
+    }
+
+    EXPECT_TRUE(responses[4].contains("result")) << responses[4].dump();
 }

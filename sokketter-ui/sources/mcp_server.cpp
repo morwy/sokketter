@@ -41,6 +41,13 @@ namespace {
      */
     constexpr std::chrono::seconds IDLE_TIMEOUT{30};
 
+    /**
+     * @brief upper bound of array and object nesting in a request. MCP messages need fewer than
+     * ten levels; copying and serializing JSON recurse once per level, so an unbounded depth
+     * would let a small request overflow the stack.
+     */
+    constexpr int MAX_JSON_DEPTH = 64;
+
     constexpr auto MCP_PATH = "/mcp";
 
     /**
@@ -86,6 +93,75 @@ namespace {
     auto make_result(const nlohmann::json &id, nlohmann::json result) -> nlohmann::json
     {
         return nlohmann::json{{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(result)}};
+    }
+
+    /**
+     * @brief serializes a response body. Error messages may quote request bytes that are not
+     * valid UTF-8 (a header value, the parser's view of a broken body); those are replaced
+     * rather than thrown on, which would end the application.
+     */
+    auto to_body(const nlohmann::json &message) -> QByteArray
+    {
+        return QByteArray::fromStdString(
+            message.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    }
+
+    /**
+     * @brief whether arrays and objects in the JSON text nest deeper than MAX_JSON_DEPTH. Checked
+     * before parsing, as the parsed document could not even be copied safely. Brackets inside
+     * strings are skipped; malformed text is left for the parser to reject.
+     */
+    auto is_nested_too_deep(const QByteArray &text) -> bool
+    {
+        int depth = 0;
+        bool is_in_string = false;
+        bool is_escaped = false;
+
+        for (const char character : text)
+        {
+            if (is_in_string)
+            {
+                if (is_escaped)
+                {
+                    is_escaped = false;
+                }
+                else if (character == '\\')
+                {
+                    is_escaped = true;
+                }
+                else if (character == '"')
+                {
+                    is_in_string = false;
+                }
+            }
+            else if (character == '"')
+            {
+                is_in_string = true;
+            }
+            else if (character == '[' || character == '{')
+            {
+                if (++depth > MAX_JSON_DEPTH)
+                {
+                    return true;
+                }
+            }
+            else if (character == ']' || character == '}')
+            {
+                --depth;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @brief the params of a JSON-RPC message, without copying them.
+     */
+    auto params_of(const nlohmann::json &message) -> const nlohmann::json &
+    {
+        static const auto empty = nlohmann::json::object();
+        const auto it = message.find("params");
+        return it != message.end() ? *it : empty;
     }
 } // namespace
 
@@ -355,8 +431,49 @@ auto mcp_server::process_buffer(QTcpSocket *socket) -> void
             return;
         }
 
-        handle_http_request(socket, request.value());
+        /**
+         * @brief this runs from socket and timer signals: an exception escaping into the Qt
+         * event loop would end the application, so a failing request only costs its connection.
+         */
+        try
+        {
+            handle_http_request(socket, request.value());
+        }
+        catch (const std::exception &exception)
+        {
+            SPDLOG_LOGGER_ERROR(
+                APP_LOGGER, "MCP server failed to handle a request: {}", exception.what());
+            fail_connection(socket);
+            return;
+        }
+        catch (...)
+        {
+            SPDLOG_LOGGER_ERROR(APP_LOGGER, "MCP server failed to handle a request.");
+            fail_connection(socket);
+            return;
+        }
     }
+}
+
+auto mcp_server::fail_connection(QTcpSocket *socket) -> void
+{
+    try
+    {
+        if (socket->state() == QAbstractSocket::ConnectedState)
+        {
+            send_response(socket, 500, "Internal Server Error", "text/plain",
+                "Internal server error.", false);
+            return;
+        }
+    }
+    catch (...)
+    {
+        /**
+         * Nothing more can be done for this connection than to drop it.
+         */
+    }
+
+    socket->abort();
 }
 
 auto mcp_server::take_request(QTcpSocket *socket, QByteArray &buffer) -> std::optional<http_request>
@@ -507,23 +624,33 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         {
             const auto response = make_error(nullptr, jsonrpc_code::INVALID_REQUEST,
                 "Unsupported MCP protocol version: " + version);
-            send_response(socket, 400, "Bad Request", "application/json",
-                QByteArray::fromStdString(response.dump()), keep_alive);
+            send_response(
+                socket, 400, "Bad Request", "application/json", to_body(response), keep_alive);
             return;
         }
+    }
+
+    if (is_nested_too_deep(request.body))
+    {
+        const auto response = make_error(nullptr, jsonrpc_code::INVALID_REQUEST,
+            "JSON nesting exceeds " + std::to_string(MAX_JSON_DEPTH) + " levels.");
+        send_response(
+            socket, 400, "Bad Request", "application/json", to_body(response), keep_alive);
+        return;
     }
 
     nlohmann::json message;
     try
     {
-        message = nlohmann::json::parse(request.body.toStdString());
+        message = nlohmann::json::parse(
+            request.body.constData(), request.body.constData() + request.body.size());
     }
     catch (const nlohmann::json::parse_error &exception)
     {
         const auto response = make_error(
             nullptr, jsonrpc_code::PARSE_ERROR, std::string("Parse error: ") + exception.what());
-        send_response(socket, 400, "Bad Request", "application/json",
-            QByteArray::fromStdString(response.dump()), keep_alive);
+        send_response(
+            socket, 400, "Bad Request", "application/json", to_body(response), keep_alive);
         return;
     }
 
@@ -585,10 +712,7 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         return;
     }
 
-    send_response(socket, 200, "OK", "application/json",
-        QByteArray::fromStdString(
-            response->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)),
-        keep_alive);
+    send_response(socket, 200, "OK", "application/json", to_body(response.value()), keep_alive);
 }
 
 auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<nlohmann::json>
@@ -631,7 +755,7 @@ auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<
     }
 
     const auto method = message["method"].get<std::string>();
-    const auto params = message.value("params", nlohmann::json::object());
+    const auto &params = params_of(message);
 
     if (!is_request)
     {
@@ -673,6 +797,11 @@ auto mcp_server::handle_message(const nlohmann::json &message) -> std::optional<
     {
         SPDLOG_LOGGER_ERROR(APP_LOGGER, "MCP request '{}' failed: {}", method, exception.what());
         return make_error(id, jsonrpc_code::INTERNAL_ERROR, exception.what());
+    }
+    catch (...)
+    {
+        SPDLOG_LOGGER_ERROR(APP_LOGGER, "MCP request '{}' failed.", method);
+        return make_error(id, jsonrpc_code::INTERNAL_ERROR, "Internal error.");
     }
 }
 
@@ -782,8 +911,7 @@ auto mcp_server::try_start_async_call(
     nlohmann::json arguments;
     try
     {
-        std::tie(tool, arguments) =
-            find_tool_call(message.value("params", nlohmann::json::object()));
+        std::tie(tool, arguments) = find_tool_call(params_of(message));
     }
     catch (const jsonrpc_error &)
     {
@@ -846,10 +974,8 @@ auto mcp_server::try_start_async_call(
 
         if (guard->state() == QAbstractSocket::ConnectedState)
         {
-            send_response(guard, 200, "OK", "application/json",
-                QByteArray::fromStdString(make_result(id, result)
-                        .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)),
-                keep_alive);
+            send_response(
+                guard, 200, "OK", "application/json", to_body(make_result(id, result)), keep_alive);
         }
 
         /**
@@ -866,23 +992,17 @@ auto mcp_server::try_start_async_call(
 
     /**
      * @brief a handler that fails before it got to completing (e.g. on wrongly typed arguments)
-     * is answered like a failing synchronous tool; an exception must not escape into the event
-     * loop, where it would terminate the application.
+     * is answered like a failing synchronous tool: the exception is handed to run_tool(), which
+     * turns every kind into a tool error.
      */
     try
     {
         tool->async_handler(arguments, complete);
     }
-    catch (const mcp_tool_error &error)
+    catch (...)
     {
-        complete([message = std::string(error.what())]() -> nlohmann::json {
-            throw mcp_tool_error(message);
-        });
-    }
-    catch (const nlohmann::json::exception &exception)
-    {
-        complete([message = std::string(exception.what())]() -> nlohmann::json {
-            throw mcp_tool_error("Invalid arguments: " + message);
+        complete([error = std::current_exception()]() -> nlohmann::json {
+            std::rethrow_exception(error);
         });
     }
 
@@ -912,6 +1032,25 @@ auto mcp_server::run_tool(const std::string &name, const std::function<nlohmann:
         return nlohmann::json{
             {"content", nlohmann::json::array({{{"type", "text"},
                             {"text", std::string("Invalid arguments: ") + exception.what()}}})},
+            {"isError", true}};
+    }
+    catch (const std::exception &exception)
+    {
+        /**
+         * A defect in the tool rather than a wrong call; reported to the model, and logged, so
+         * that it does not take the application down.
+         */
+        SPDLOG_LOGGER_ERROR(APP_LOGGER, "MCP tool '{}' failed: {}", name, exception.what());
+        return nlohmann::json{
+            {"content", nlohmann::json::array({{{"type", "text"},
+                            {"text", std::string("Internal error: ") + exception.what()}}})},
+            {"isError", true}};
+    }
+    catch (...)
+    {
+        SPDLOG_LOGGER_ERROR(APP_LOGGER, "MCP tool '{}' failed.", name);
+        return nlohmann::json{
+            {"content", nlohmann::json::array({{{"type", "text"}, {"text", "Internal error."}}})},
             {"isError", true}};
     }
 }
