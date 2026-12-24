@@ -55,8 +55,10 @@ persisted as `is_mcp_server_enabled` in `sokketter-ui.json`. The port can be cha
 invalid entry is reported in the status line), a running server then restarts on the new port,
 and the port is persisted as `mcp_server_port`.
 
-The server listens on the loopback interface only, has no authentication and rejects requests
-whose `Origin` header is not a local one. Leave it disabled outside of test sessions: whoever can
+The server listens on the loopback interface only, has no authentication, accepts only
+`Content-Type: application/json` and rejects requests whose `Origin` header is not its own
+(`http://127.0.0.1:<port>`, `http://localhost:<port>` or `http://[::1]:<port>`), so that web pages,
+also ones served locally, cannot drive it. Leave it disabled outside of test sessions: whoever can
 reach it can switch the mains power of connected sockets.
 
 Register it with an MCP client, e.g. Claude Code:

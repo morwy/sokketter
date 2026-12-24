@@ -26,6 +26,11 @@ namespace {
     constexpr auto CLIENT_DEADLINE = std::chrono::seconds(30);
 
     /**
+     * @brief header value for make_request() that leaves the header out.
+     */
+    constexpr auto NO_HEADER = "<no header>";
+
+    /**
      * @brief runs a blocking client on a worker thread while the calling (main) thread keeps the
      * Qt event loop of the server turning, as the GUI thread does in the application.
      */
@@ -74,11 +79,18 @@ namespace {
         {
             request += "Host: 127.0.0.1\r\n";
         }
-        request +=
-            "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n";
+        if (headers.count("Content-Type") == 0)
+        {
+            request += "Content-Type: application/json\r\n";
+        }
+        request += "Accept: application/json, text/event-stream\r\n";
+
         for (const auto &[name, value] : headers)
         {
-            request += name + ": " + value + "\r\n";
+            if (value != NO_HEADER)
+            {
+                request += name + ": " + value + "\r\n";
+            }
         }
 
         if (method == "POST" && headers.count("Content-Length") == 0)
@@ -404,9 +416,13 @@ TEST_F(mcp_server_test, batches_answer_each_request)
 TEST_F(mcp_server_test, foreign_origins_are_rejected)
 {
     const auto statuses = run_client([port = m_port]() {
+        const auto own_port = std::to_string(port);
         std::vector<int> result;
-        for (const auto *origin : {"https://evil.example", "null", "http://localhost.evil.example",
-                 "http://localhost:3000", "http://127.0.0.1", "http://[::1]:8080"})
+        for (const auto &origin : std::vector<std::string>{"https://evil.example", "null",
+                 "http://localhost.evil.example", "http://localhost:3000", "http://127.0.0.1",
+                 "http://[::1]:8080", "https://127.0.0.1:" + own_port,
+                 "http://127.0.0.1:" + own_port, "http://localhost:" + own_port,
+                 "http://[::1]:" + own_port})
         {
             test_client client(port);
             const auto response =
@@ -417,7 +433,10 @@ TEST_F(mcp_server_test, foreign_origins_are_rejected)
         return result;
     });
 
-    EXPECT_EQ(statuses, (std::vector<int>{403, 403, 403, 200, 200, 200}));
+    /**
+     * Only the server's own origin is allowed, not other local ports.
+     */
+    EXPECT_EQ(statuses, (std::vector<int>{403, 403, 403, 403, 403, 403, 403, 200, 200, 200}));
 }
 
 TEST_F(mcp_server_test, only_post_to_the_mcp_path_is_served)
@@ -947,4 +966,25 @@ TEST_F(mcp_server_test, unknown_arguments_are_refused)
     EXPECT_EQ(text_of(responses[4]), "a");
     EXPECT_EQ(text_of(responses[5]), "done");
     EXPECT_EQ(text_of(responses[6]), "a");
+}
+
+TEST_F(mcp_server_test, only_json_content_is_accepted)
+{
+    const auto statuses = run_client([port = m_port]() {
+        std::vector<int> result;
+        for (const auto *content_type :
+            {NO_HEADER, "", "text/plain", "application/x-www-form-urlencoded",
+                "multipart/form-data; boundary=x", "application/jsonp", "application/json",
+                "Application/JSON", "application/json; charset=utf-8"})
+        {
+            test_client client(port);
+            const auto response = client.request(
+                make_request(make_rpc(1, "ping").dump(), {{"Content-Type", content_type}}));
+            result.push_back(response.has_value() ? response->status : 0);
+        }
+
+        return result;
+    });
+
+    EXPECT_EQ(statuses, (std::vector<int>{415, 415, 415, 415, 415, 415, 200, 200, 200}));
 }

@@ -207,7 +207,21 @@ private:
     static auto is_valid_request_id(const nlohmann::json &id) -> bool;
 
     static auto is_loopback_host(const QString &host) -> bool;
-    static auto is_allowed_origin(const QByteArray &origin) -> bool;
+
+    /**
+     * @brief only the server's own origin is allowed. A page of any other origin, also one
+     * served on another local port, could not read the responses anyway (the server sends no
+     * CORS headers); the check keeps it from acting blindly.
+     * @param port the port the request arrived on.
+     */
+    static auto is_allowed_origin(const QByteArray &origin, uint16_t port) -> bool;
+
+    /**
+     * @brief whether the Content-Type header names JSON. Browsers send other types (text/plain,
+     * forms) cross-origin without asking first, but must ask with a preflight OPTIONS request,
+     * which the server refuses, before sending JSON.
+     */
+    static auto is_json_content_type(const QByteArray &content_type) -> bool;
 
     /**
      * @param host value of the Host header: a host name or address with an optional port, IPv6

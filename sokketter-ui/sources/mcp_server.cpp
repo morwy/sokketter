@@ -621,7 +621,7 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
      */
     if (const auto it = request.headers.find("origin"); it != request.headers.end())
     {
-        if (!is_allowed_origin(it->second))
+        if (!is_allowed_origin(it->second, socket->localPort()))
         {
             SPDLOG_LOGGER_WARN(APP_LOGGER, "MCP server rejected a request from origin '{}'.",
                 it->second.toStdString());
@@ -661,6 +661,14 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
          */
         send_response(socket, 405, "Method Not Allowed", "text/plain", "Only POST is supported.",
             keep_alive, {{"Allow", "POST"}});
+        return;
+    }
+
+    const auto content_type = request.headers.find("content-type");
+    if (content_type == request.headers.end() || !is_json_content_type(content_type->second))
+    {
+        send_response(socket, 415, "Unsupported Media Type", "text/plain",
+            "Content-Type must be application/json.", keep_alive);
         return;
     }
 
@@ -1111,7 +1119,7 @@ auto mcp_server::run_tool(const std::string &name, const std::function<nlohmann:
     }
 }
 
-auto mcp_server::is_allowed_origin(const QByteArray &origin) -> bool
+auto mcp_server::is_allowed_origin(const QByteArray &origin, uint16_t port) -> bool
 {
     if (origin == "null")
     {
@@ -1119,7 +1127,14 @@ auto mcp_server::is_allowed_origin(const QByteArray &origin) -> bool
     }
 
     const QUrl url(QString::fromLatin1(origin));
-    return is_loopback_host(url.host());
+    return url.scheme() == QStringLiteral("http") && is_loopback_host(url.host()) &&
+           url.port(80) == port;
+}
+
+auto mcp_server::is_json_content_type(const QByteArray &content_type) -> bool
+{
+    const auto media_type = content_type.split(';').value(0).trimmed().toLower();
+    return media_type == "application/json";
 }
 
 auto mcp_server::is_valid_request_id(const nlohmann::json &id) -> bool
