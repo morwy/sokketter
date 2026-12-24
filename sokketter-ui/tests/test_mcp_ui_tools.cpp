@@ -1,0 +1,627 @@
+#include <ClickableLabel.h>
+#include <PowerStripListItem.h>
+#include <SocketListItem.h>
+#include <mcp_server.h>
+#include <mcp_test_client.h>
+#include <mcp_ui_tools.h>
+
+#include <gtest/gtest.h>
+
+#include <QElapsedTimer>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMainWindow>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QStackedWidget>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+using namespace mcp_test;
+
+namespace {
+    /**
+     * @brief a small stand-in for the application's main window: two pages, the application's
+     * own list row widgets, a confirmation dialog and text fields. Records what the tools made it
+     * do.
+     */
+    class test_window : public QMainWindow
+    {
+    public:
+        QStackedWidget *pages = nullptr;
+        QLabel *status = nullptr;
+        QWidget *list_page = nullptr;
+        QWidget *socket_page = nullptr;
+        QListWidget *devices = nullptr;
+        QListWidget *sockets = nullptr;
+        QPushButton *disabled_button = nullptr;
+        QLineEdit *name_edit = nullptr;
+        QLineEdit *password_edit = nullptr;
+        QLineEdit *read_only_edit = nullptr;
+
+        ui_activity activity;
+        std::vector<std::string> events;
+
+        test_window()
+        {
+            setObjectName("MainWindow");
+            setWindowTitle("test window");
+            resize(480, 640);
+
+            auto *central = new QWidget(this);
+            auto *layout = new QVBoxLayout(central);
+            status = new QLabel(central);
+            status->setObjectName("status_label");
+            layout->addWidget(status);
+            pages = new QStackedWidget(central);
+            pages->setObjectName("pages");
+            layout->addWidget(pages);
+            setCentralWidget(central);
+
+            list_page = add_page("list_page");
+            devices = add_list(list_page, "device_list");
+            QObject::connect(
+                devices, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+                    const auto *row = qobject_cast<PowerStripListItem *>(devices->itemWidget(item));
+                    events.push_back("opened " + row->configuration().id);
+                });
+            set_devices({"A", "B", "C"});
+
+            QObject::connect(
+                add_button(list_page, "ask_button", "Ask"), &QPushButton::clicked, this, [this]() {
+                    const auto answer =
+                        QMessageBox::question(this, "Question", "Delete everything?");
+                    events.push_back(answer == QMessageBox::Yes ? "answered yes" : "answered no");
+                });
+            QObject::connect(add_button(list_page, "next_button", "Next"), &QPushButton::clicked,
+                this, [this]() {
+                    events.push_back("next");
+                    pages->setCurrentWidget(socket_page);
+                });
+            disabled_button = add_button(list_page, "disabled_button", "Disabled");
+            disabled_button->setEnabled(false);
+
+            auto *refresh_label = new ClickableLabel(list_page);
+            refresh_label->setObjectName("refresh_label");
+            refresh_label->setText("Refresh");
+            list_page->layout()->addWidget(refresh_label);
+            QObject::connect(refresh_label, &ClickableLabel::clicked, this,
+                [this]() { events.push_back("refreshed"); });
+
+            name_edit = add_line_edit(list_page, "name_edit");
+            QObject::connect(name_edit, &QLineEdit::returnPressed, this,
+                [this]() { events.push_back("submitted " + name_edit->text().toStdString()); });
+            password_edit = add_line_edit(list_page, "password_edit");
+            password_edit->setEchoMode(QLineEdit::Password);
+            read_only_edit = add_line_edit(list_page, "read_only_edit");
+            read_only_edit->setReadOnly(true);
+
+            socket_page = add_page("socket_page");
+            sockets = add_list(socket_page, "socket_list");
+            sokketter::power_strip_configuration power_strip;
+            power_strip.id = "A";
+            power_strip.name = "Alpha";
+            for (size_t index = 0; index < 2; ++index)
+            {
+                sokketter::socket_configuration socket;
+                socket.name = "Socket " + std::to_string(index + 1);
+                auto *item = new QListWidgetItem(sockets);
+                auto *row = new SocketListItem(power_strip, socket, index);
+                item->setSizeHint(row->sizeHint());
+                sockets->setItemWidget(item, row);
+            }
+            QObject::connect(
+                sockets, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+                    const auto *row = qobject_cast<SocketListItem *>(sockets->itemWidget(item));
+                    events.push_back("toggled " + std::to_string(row->socket_index()));
+                });
+            QObject::connect(add_button(socket_page, "back_button", "Back"), &QPushButton::clicked,
+                this, [this]() {
+                    events.push_back("back");
+                    pages->setCurrentWidget(list_page);
+                });
+
+            pages->setCurrentWidget(list_page);
+        }
+
+        /**
+         * @brief rebuilds the device list with the given ids in this order, as a refresh does.
+         */
+        auto set_devices(const std::vector<std::string> &ids) -> void
+        {
+            devices->clear();
+            for (const auto &id : ids)
+            {
+                sokketter::power_strip_configuration configuration;
+                configuration.id = id;
+                configuration.name = "Device " + id;
+                auto *item = new QListWidgetItem(devices);
+                auto *row = new PowerStripListItem(configuration);
+                item->setSizeHint(row->sizeHint());
+                devices->setItemWidget(item, row);
+            }
+        }
+
+    private:
+        auto add_page(const char *name) -> QWidget *
+        {
+            auto *page = new QWidget(pages);
+            page->setObjectName(name);
+            new QVBoxLayout(page);
+            pages->addWidget(page);
+            return page;
+        }
+
+        static auto add_list(QWidget *page, const char *name) -> QListWidget *
+        {
+            auto *list = new QListWidget(page);
+            list->setObjectName(name);
+            page->layout()->addWidget(list);
+            return list;
+        }
+
+        static auto add_button(QWidget *page, const char *name, const char *text) -> QPushButton *
+        {
+            auto *button = new QPushButton(text, page);
+            button->setObjectName(name);
+            page->layout()->addWidget(button);
+            return button;
+        }
+
+        static auto add_line_edit(QWidget *page, const char *name) -> QLineEdit *
+        {
+            auto *line_edit = new QLineEdit(page);
+            line_edit->setObjectName(name);
+            page->layout()->addWidget(line_edit);
+            return line_edit;
+        }
+    };
+
+    struct tool_result
+    {
+        bool is_error = true;
+        std::string text;
+        json content;
+
+        /**
+         * @return the text content parsed as JSON (state reports, widget lists).
+         */
+        [[nodiscard]] auto as_json() const -> json
+        {
+            return json::parse(text);
+        }
+    };
+
+    auto to_tool_result(const json &response) -> tool_result
+    {
+        tool_result result;
+        if (!response.contains("result"))
+        {
+            result.text = response.dump();
+            return result;
+        }
+
+        result.is_error = response["result"].value("isError", false);
+        result.content = response["result"]["content"];
+        for (const auto &item : result.content)
+        {
+            if (item.value("type", "") == "text")
+            {
+                result.text = item["text"].get<std::string>();
+            }
+        }
+
+        return result;
+    }
+
+    auto call_tool(test_client &client, const std::string &tool, const json &arguments = {})
+        -> tool_result
+    {
+        static int id = 0;
+        return to_tool_result(
+            client.call(make_call(++id, tool, arguments.is_null() ? json::object() : arguments)));
+    }
+
+    /**
+     * @brief a batch runs its calls one after another within one event loop iteration, so that
+     * the deferred click of a first call runs only after the later calls of the batch: the way to
+     * change the UI between the moment a click is checked and the moment it runs.
+     */
+    auto call_batch(test_client &client, const std::vector<std::pair<std::string, json>> &calls)
+        -> std::vector<tool_result>
+    {
+        auto batch = json::array();
+        for (size_t index = 0; index < calls.size(); ++index)
+        {
+            batch.push_back(make_call(static_cast<int>(index) + 1, calls[index].first,
+                calls[index].second.is_null() ? json::object() : calls[index].second));
+        }
+
+        std::vector<tool_result> results;
+        for (const auto &response : client.call(batch))
+        {
+            results.push_back(to_tool_result(response));
+        }
+
+        return results;
+    }
+
+    auto starts_with(const std::string &text, const std::string &prefix) -> bool
+    {
+        return text.rfind(prefix, 0) == 0;
+    }
+} // namespace
+
+class mcp_ui_tools_test : public ::testing::Test
+{
+protected:
+    /**
+     * @attention declared before the server, so that the server, whose tools refer to the window,
+     * is destroyed first.
+     */
+    test_window m_window;
+    mcp_server m_server;
+    uint16_t m_port = 0;
+
+    auto SetUp() -> void override
+    {
+        m_window.show();
+
+        register_ui_tools(m_server, &m_window,
+            ui_access{m_window.pages, m_window.status, [this]() { return m_window.activity; }});
+
+        /**
+         * @brief test-only tools that change the UI in the middle of a batch.
+         */
+        m_server.register_tool({"reverse_devices", "Lists the devices in reverse order.",
+            {{"type", "object"}}, [this](const json &) {
+                m_window.set_devices({"C", "B", "A"});
+                return text_content("reversed");
+            }});
+        m_server.register_tool({"drop_device_a", "Removes device A from the list.",
+            {{"type", "object"}}, [this](const json &) {
+                m_window.set_devices({"B", "C"});
+                return text_content("dropped");
+            }});
+
+        ASSERT_TRUE(m_server.start(0)) << m_server.error_string().toStdString();
+        m_port = m_server.port();
+    }
+};
+
+TEST_F(mcp_ui_tools_test, state_reports_page_rows_and_activity)
+{
+    m_window.status->setText("Searching...");
+    m_window.activity = {true, 2};
+
+    const auto state = run_client([port = m_port]() {
+        test_client client(port);
+        return call_tool(client, "get_ui_state");
+    });
+
+    ASSERT_FALSE(state.is_error) << state.text;
+    const auto parsed = state.as_json();
+    EXPECT_EQ(parsed["current_page"], "list_page");
+    EXPECT_EQ(parsed["enumeration_status"], "Searching...");
+    EXPECT_TRUE(parsed["busy"].get<bool>());
+    EXPECT_EQ(parsed["activity"]["device_operations"], 2);
+    EXPECT_TRUE(parsed["dialogs"].empty());
+    EXPECT_FALSE(parsed.contains("settings"));
+
+    const auto &rows = parsed["visible_lists"]["device_list"]["rows"];
+    ASSERT_EQ(rows.size(), 3U) << parsed.dump();
+    EXPECT_EQ(rows[0]["id"], "A");
+    EXPECT_EQ(rows[2]["name"], "Device C");
+
+    /**
+     * Lists of other pages are not visible.
+     */
+    EXPECT_FALSE(parsed["visible_lists"].contains("socket_list"));
+}
+
+TEST_F(mcp_ui_tools_test, list_widgets_reports_the_current_page_unless_asked_for_more)
+{
+    const auto [visible, all, geometry] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = call_tool(client, "list_widgets").as_json();
+        auto second = call_tool(client, "list_widgets", {{"include_hidden", true}}).as_json();
+        auto third = call_tool(client, "list_widgets", {{"include_geometry", true}}).as_json();
+        return std::make_tuple(first, second, third);
+    });
+
+    const auto names_of = [](const json &windows) {
+        std::vector<std::string> names;
+        for (const auto &widget : windows[0]["widgets"])
+        {
+            names.push_back(widget.value("name", ""));
+        }
+
+        return names;
+    };
+    const auto contains = [](const std::vector<std::string> &names, const std::string &name) {
+        return std::find(names.begin(), names.end(), name) != names.end();
+    };
+
+    EXPECT_TRUE(contains(names_of(visible), "ask_button"));
+    EXPECT_TRUE(contains(names_of(visible), "refresh_label"));
+    EXPECT_FALSE(contains(names_of(visible), "back_button"));
+    EXPECT_TRUE(contains(names_of(all), "back_button"));
+    EXPECT_FALSE(visible[0]["widgets"][0].contains("geometry"));
+    EXPECT_TRUE(geometry[0]["widgets"][0].contains("geometry")) << geometry.dump();
+}
+
+TEST_F(mcp_ui_tools_test, click_runs_the_action_and_answers_afterwards)
+{
+    const auto [button, label] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = call_tool(client, "click", {{"widget", "refresh_label"}});
+        auto second = call_tool(client, "click", {{"widget", "next_button"}});
+        return std::make_pair(first, second);
+    });
+
+    EXPECT_FALSE(button.is_error) << button.text;
+    EXPECT_FALSE(label.is_error) << label.text;
+    EXPECT_EQ(m_window.events, (std::vector<std::string>{"refreshed", "next"}));
+    EXPECT_EQ(m_window.pages->currentWidget(), m_window.socket_page);
+}
+
+TEST_F(mcp_ui_tools_test, click_refuses_what_a_user_could_not_click)
+{
+    const auto results = run_client([port = m_port]() {
+        test_client client(port);
+        std::vector<tool_result> result;
+        result.push_back(call_tool(client, "click", {{"widget", "back_button"}}));
+        result.push_back(call_tool(client, "click", {{"widget", "disabled_button"}}));
+        result.push_back(call_tool(client, "click", {{"widget", "no_such_widget"}}));
+        result.push_back(
+            call_tool(client, "click", {{"widget", "next_button"}, {"doubleclick", true}}));
+        return result;
+    });
+
+    ASSERT_EQ(results.size(), 4U);
+    for (const auto &result : results)
+    {
+        EXPECT_TRUE(result.is_error) << result.text;
+    }
+
+    EXPECT_EQ(results[0].text, "Widget 'back_button' is on page 'socket_page', the current page is "
+                               "'list_page'.");
+    EXPECT_EQ(results[1].text, "Widget 'disabled_button' is disabled.");
+    EXPECT_TRUE(starts_with(results[3].text, "Unknown argument 'doubleclick'")) << results[3].text;
+    EXPECT_TRUE(m_window.events.empty());
+}
+
+TEST_F(mcp_ui_tools_test, dialogs_are_reported_block_the_window_and_can_be_answered)
+{
+    const auto results = run_client([port = m_port]() {
+        test_client client(port);
+        std::vector<tool_result> result;
+        result.push_back(call_tool(client, "click", {{"widget", "ask_button"}}));
+        result.push_back(call_tool(client, "get_ui_state"));
+        result.push_back(call_tool(client, "click", {{"widget", "next_button"}}));
+        result.push_back(call_tool(client, "answer_dialog", {{"button", "Maybe"}}));
+        result.push_back(call_tool(client, "answer_dialog", {{"button", "no"}}));
+        result.push_back(call_tool(client, "wait_for_idle"));
+        return result;
+    });
+
+    ASSERT_EQ(results.size(), 6U);
+    EXPECT_FALSE(results[0].is_error) << results[0].text;
+    EXPECT_NE(results[0].text.find("The dialog 'Question' is open now"), std::string::npos)
+        << results[0].text;
+
+    const auto dialogs = results[1].as_json()["dialogs"];
+    ASSERT_EQ(dialogs.size(), 1U) << dialogs.dump();
+    EXPECT_EQ(dialogs[0]["title"], "Question");
+    EXPECT_EQ(dialogs[0]["text"], "Delete everything?");
+
+    EXPECT_TRUE(results[2].is_error);
+    EXPECT_TRUE(starts_with(results[2].text, "A modal dialog ('Question') is open"))
+        << results[2].text;
+    EXPECT_TRUE(results[3].is_error);
+    EXPECT_FALSE(results[4].is_error) << results[4].text;
+    EXPECT_TRUE(results[5].as_json()["state"]["dialogs"].empty()) << results[5].text;
+
+    EXPECT_EQ(m_window.events, (std::vector<std::string>{"answered no"}));
+}
+
+TEST_F(mcp_ui_tools_test, clicks_are_checked_again_when_they_run)
+{
+    /**
+     * Both clicks pass the check on arrival; the first one switches the page before the second
+     * one runs.
+     */
+    const auto results = run_client([port = m_port]() {
+        test_client client(port);
+        return call_batch(client,
+            {{"click", {{"widget", "next_button"}}}, {"click", {{"widget", "ask_button"}}}});
+    });
+
+    ASSERT_EQ(results.size(), 2U);
+    EXPECT_FALSE(results[0].is_error) << results[0].text;
+    EXPECT_TRUE(results[1].is_error);
+    EXPECT_EQ(results[1].text, "The click was not performed: Widget 'ask_button' is on page "
+                               "'list_page', the current page is 'socket_page'.");
+    EXPECT_EQ(m_window.events, (std::vector<std::string>{"next"}));
+}
+
+TEST_F(mcp_ui_tools_test, row_clicks_follow_the_device_when_the_list_changes)
+{
+    const auto [reordered, dropped] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = call_batch(client, {{"click", {{"list", "device_list"}, {"row", 0}}},
+                                            {"reverse_devices", json::object()}});
+        auto second = call_batch(client,
+            {{"click", {{"list", "device_list"}, {"row", 2}}}, {"drop_device_a", json::object()}});
+        return std::make_pair(first, second);
+    });
+
+    /**
+     * Row 0 showed device A when the click arrived; A is in row 2 once the click runs.
+     */
+    ASSERT_EQ(reordered.size(), 2U);
+    EXPECT_FALSE(reordered[0].is_error) << reordered[0].text;
+    EXPECT_EQ(reordered[0].text.find("Clicked row 2 of 'device_list'."), 0U) << reordered[0].text;
+
+    ASSERT_EQ(dropped.size(), 2U);
+    EXPECT_TRUE(dropped[0].is_error);
+    EXPECT_EQ(dropped[0].text,
+        "The click was not performed: The row showing power_strip:A is no longer listed.");
+
+    EXPECT_EQ(m_window.events, (std::vector<std::string>{"opened A"}));
+}
+
+TEST_F(mcp_ui_tools_test, rows_are_addressed_by_id_or_strictly_by_number)
+{
+    const auto results = run_client([port = m_port]() {
+        test_client client(port);
+        std::vector<tool_result> result;
+        result.push_back(call_tool(client, "click", {{"list", "device_list"}, {"id", "B"}}));
+        result.push_back(call_tool(client, "click", {{"list", "device_list"}, {"row", 1.9}}));
+        result.push_back(call_tool(client, "click", {{"list", "device_list"}, {"row", true}}));
+        result.push_back(
+            call_tool(client, "click", {{"list", "device_list"}, {"row", 4294967296ULL}}));
+        result.push_back(call_tool(client, "click", {{"list", "device_list"}, {"row", 3}}));
+        result.push_back(call_tool(client, "click", {{"list", "device_list"}, {"id", "Z"}}));
+        result.push_back(call_tool(client, "click", {{"list", "device_list"}, {"row", 2.0}}));
+        return result;
+    });
+
+    ASSERT_EQ(results.size(), 7U);
+    EXPECT_FALSE(results[0].is_error) << results[0].text;
+    EXPECT_EQ(results[1].text, "'row' must be an integer.");
+    EXPECT_EQ(results[2].text, "'row' must be an integer.");
+    EXPECT_EQ(results[3].text, "'row' is out of range.");
+    EXPECT_EQ(results[4].text, "Row 3 is out of range, list 'device_list' has 3 rows.");
+    EXPECT_TRUE(results[5].is_error);
+    EXPECT_FALSE(results[6].is_error) << results[6].text;
+    EXPECT_EQ(m_window.events, (std::vector<std::string>{"opened B", "opened C"}));
+}
+
+TEST_F(mcp_ui_tools_test, busy_socket_rows_are_not_clicked)
+{
+    m_window.pages->setCurrentWidget(m_window.socket_page);
+    m_window.sockets->itemWidget(m_window.sockets->item(1))->setEnabled(false);
+
+    const auto [idle, busy] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = call_tool(client, "click", {{"list", "socket_list"}, {"row", 0}});
+        auto second = call_tool(client, "click", {{"list", "socket_list"}, {"row", 1}});
+        return std::make_pair(first, second);
+    });
+
+    EXPECT_FALSE(idle.is_error) << idle.text;
+    EXPECT_TRUE(busy.is_error);
+    EXPECT_NE(busy.text.find("an action on it is still in progress"), std::string::npos)
+        << busy.text;
+    EXPECT_EQ(m_window.events, (std::vector<std::string>{"toggled 0"}));
+}
+
+TEST_F(mcp_ui_tools_test, set_text_types_submits_and_masks_passwords)
+{
+    const auto results = run_client([port = m_port]() {
+        test_client client(port);
+        std::vector<tool_result> result;
+        result.push_back(call_tool(
+            client, "set_text", {{"widget", "name_edit"}, {"text", "hello"}, {"submit", true}}));
+        result.push_back(
+            call_tool(client, "set_text", {{"widget", "password_edit"}, {"text", "secret"}}));
+        result.push_back(
+            call_tool(client, "set_text", {{"widget", "read_only_edit"}, {"text", "x"}}));
+        result.push_back(call_tool(client, "list_widgets"));
+        result.push_back(call_tool(client, "wait_for_idle"));
+        return result;
+    });
+
+    ASSERT_EQ(results.size(), 5U);
+    EXPECT_FALSE(results[0].is_error) << results[0].text;
+    EXPECT_EQ(results[1].text, "Text field 'password_edit' now contains '********'.");
+    EXPECT_TRUE(results[2].is_error);
+    EXPECT_EQ(results[3].text.find("secret"), std::string::npos);
+
+    EXPECT_EQ(m_window.password_edit->text(), "secret");
+    EXPECT_EQ(m_window.events, (std::vector<std::string>{"submitted hello"}));
+}
+
+TEST_F(mcp_ui_tools_test, wait_for_idle_waits_for_the_activity_to_end)
+{
+    m_window.activity = {true, 0};
+    QTimer::singleShot(300, &m_window, [this]() { m_window.activity = {false, 0}; });
+
+    const auto [elapsed, waited] = run_client([port = m_port]() {
+        test_client client(port);
+        QElapsedTimer timer;
+        timer.start();
+        auto result = call_tool(client, "wait_for_idle");
+        return std::make_pair(timer.elapsed(), result);
+    });
+
+    EXPECT_FALSE(waited.is_error) << waited.text;
+    EXPECT_TRUE(waited.as_json()["idle"].get<bool>());
+    EXPECT_GE(elapsed, 250);
+
+    /**
+     * The activity is only changed on the main thread, between the clients.
+     */
+    m_window.activity = {false, 1};
+    const auto timed_out = run_client([port = m_port]() {
+        test_client client(port);
+        return call_tool(client, "wait_for_idle", {{"timeout_ms", 100}});
+    });
+
+    m_window.activity = {false, 0};
+    const auto idle_with_zero_timeout = run_client([port = m_port]() {
+        test_client client(port);
+        return call_tool(client, "wait_for_idle", {{"timeout_ms", 0}});
+    });
+
+    EXPECT_TRUE(timed_out.is_error);
+    EXPECT_TRUE(starts_with(timed_out.text, "The application is still busy after"))
+        << timed_out.text;
+    EXPECT_FALSE(idle_with_zero_timeout.is_error) << idle_with_zero_timeout.text;
+}
+
+TEST_F(mcp_ui_tools_test, screenshots_are_pngs_of_the_requested_size)
+{
+    const auto [window, shrunk] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = call_tool(client, "screenshot");
+        auto second = call_tool(client, "screenshot", {{"max_width", 200}});
+        return std::make_pair(first, second);
+    });
+
+    /**
+     * @return the width from the PNG header.
+     */
+    const auto png_width = [](const tool_result &result) -> int {
+        for (const auto &item : result.content)
+        {
+            if (item.value("type", "") == "image" && item.value("mimeType", "") == "image/png")
+            {
+                const auto png = QByteArray::fromBase64(
+                    QByteArray::fromStdString(item["data"].get<std::string>()));
+                if (png.size() < 24 || !png.startsWith("\x89PNG"))
+                {
+                    return -1;
+                }
+
+                const auto *bytes = reinterpret_cast<const unsigned char *>(png.constData());
+                return (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+            }
+        }
+
+        return -1;
+    };
+
+    ASSERT_FALSE(window.is_error) << window.text;
+    EXPECT_EQ(png_width(window), m_window.width());
+    ASSERT_FALSE(shrunk.is_error) << shrunk.text;
+    EXPECT_EQ(png_width(shrunk), 200);
+}
