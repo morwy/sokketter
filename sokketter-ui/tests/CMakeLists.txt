@@ -10,6 +10,8 @@ file(GLOB_RECURSE TEST_FOLDER_FILES ${CMAKE_CURRENT_SOURCE_DIR}/*.h ${CMAKE_CURR
 set(UI_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../sources)
 set(THIRD_PARTY ${PROJECT_ROOT_PATH}/third-party)
 set(TESTED_FILES
+    ${UI_SOURCES}/http_server.h
+    ${UI_SOURCES}/http_server.cpp
     ${UI_SOURCES}/mcp_server.h
     ${UI_SOURCES}/mcp_server.cpp
     ${UI_SOURCES}/mcp_server_controller.h

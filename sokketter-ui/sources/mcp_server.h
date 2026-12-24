@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <http_server.h>
 #include <json/json.hpp>
 
 #include <QByteArray>
@@ -20,10 +21,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-class QTcpServer;
-class QTcpSocket;
-class QTimer;
 
 /**
  * @brief error raised by a tool handler to report a tool-level failure (e.g. a widget was not
@@ -184,102 +181,20 @@ public:
     [[nodiscard]] auto error_string() const -> QString;
 
 private:
-    struct http_request
-    {
-        QByteArray method;
-        QByteArray path;
-        QByteArray version;
-        std::map<QByteArray, QByteArray> headers;
-        QByteArray body;
-    };
-
-    /**
-     * @brief listeners on the IPv4 and, where available, the IPv6 loopback address, both on the
-     * same port: clients resolve "localhost" to either. Empty while stopped.
-     */
-    std::vector<QTcpServer *> m_listeners;
-
-    /**
-     * @brief state of an accepted connection.
-     */
-    struct connection
-    {
-        /**
-         * @brief received bytes not yet consumed by a complete request.
-         */
-        QByteArray buffer;
-
-        /**
-         * @brief closes the connection after a period without incoming data; owned by the socket.
-         */
-        QTimer *idle_timer = nullptr;
-
-        /**
-         * @brief a request of this connection has not been answered yet (a tool call answers
-         * later, or a batch waits for its last message).
-         */
-        bool is_waiting = false;
-
-        /**
-         * @brief the server was stopped while a request was in progress: the connection only
-         * delivers that request's answer, then closes.
-         */
-        bool is_closing = false;
-
-        /**
-         * @brief serving the next buffered request is scheduled for the next event loop
-         * iteration (see schedule_processing()).
-         */
-        bool is_scheduled = false;
-
-        /**
-         * @brief serving is paused until the client has read enough of the responses sent so
-         * far (see mcp_server_limits::max_pending_output).
-         */
-        bool is_paused = false;
-    };
-
-    std::map<QTcpSocket *, connection> m_connections;
     mcp_server_limits m_limits;
     std::vector<mcp_tool> m_tools;
-    QString m_error;
 
     /**
-     * @brief opens the listeners for a port (0 picks a free one).
-     * @return the listeners, empty in case of failure (see m_error).
+     * @brief serves the HTTP side: connections, request parsing, limits; owned by this object.
      */
-    auto open_listeners(uint16_t port) -> std::vector<QTcpServer *>;
-
-    auto on_new_connection(QTcpServer *listener) -> void;
-    auto on_ready_read(QTcpSocket *socket) -> void;
-    auto on_bytes_written(QTcpSocket *socket) -> void;
+    http_server *m_http = nullptr;
 
     /**
-     * @brief serves the next complete request buffered for the connection, unless it waits for an
-     * asynchronous tool call, and schedules the one after it.
+     * @brief checks an HTTP request as the MCP transport requires (origin, host, path, method,
+     * content type, protocol version) and dispatches its JSON-RPC message or batch.
      */
-    auto process_buffer(QTcpSocket *socket) -> void;
-
-    /**
-     * @brief serves the connection's buffered requests on the next event loop iteration. One
-     * request per iteration: the server shares the GUI thread, and a client pipelining many
-     * requests must not freeze the window or hold back other connections until all are served.
-     */
-    auto schedule_processing(QTcpSocket *socket) -> void;
-
-    /**
-     * @brief answers a request whose handling failed unexpectedly with 500 and closes the
-     * connection, whose state is no longer trustworthy.
-     */
-    auto fail_connection(QTcpSocket *socket) -> void;
-
-    /**
-     * @brief extracts one complete request from the buffer.
-     * @return the request once fully received, std::nullopt if more data is needed. An HTTP error
-     * response is sent and the socket closed for malformed or oversized requests.
-     */
-    auto take_request(QTcpSocket *socket, QByteArray &buffer) -> std::optional<http_request>;
-    auto handle_http_request(QTcpSocket *socket, const http_request &request) -> void;
+    auto handle_request(const http_request &request, http_server::responder respond,
+        http_server::abandoned_check is_abandoned) -> void;
 
     /**
      * @brief the messages of one HTTP request (one, or the messages of a batch) and their answers
@@ -288,9 +203,13 @@ private:
     struct exchange
     {
         bool is_batch = false;
-        bool keep_alive = true;
         size_t remaining = 0;
         std::vector<std::optional<nlohmann::json>> responses;
+
+        /**
+         * @brief delivers the HTTP response once all messages are answered.
+         */
+        http_server::responder respond;
     };
 
     /**
@@ -300,10 +219,9 @@ private:
     using responder = std::function<void(std::optional<nlohmann::json> response)>;
 
     /**
-     * @brief sends the answers of a request once all of its messages are answered, and resumes
-     * serving the connection.
+     * @brief sends the answers of a request once all of its messages are answered.
      */
-    auto finish_exchange(QTcpSocket *socket, const exchange &done) -> void;
+    static auto finish_exchange(const exchange &done) -> void;
 
     /**
      * @param is_abandoned whether the client no longer waits for the answer (see
@@ -365,9 +283,6 @@ private:
      * addresses in brackets.
      */
     static auto is_allowed_host(const QByteArray &host) -> bool;
-    auto send_response(QTcpSocket *socket, int status, const QByteArray &reason,
-        const QByteArray &content_type, const QByteArray &body, bool keep_alive,
-        const std::map<QByteArray, QByteArray> &extra_headers = {}) const -> void;
 };
 
 #endif // MCP_SERVER_H

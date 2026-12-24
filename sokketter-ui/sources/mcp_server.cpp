@@ -3,10 +3,6 @@
 #include <app_logger.h>
 #include <libsokketter.h>
 
-#include <QHostAddress>
-#include <QTcpServer>
-#include <QTcpSocket>
-#include <QTimer>
 #include <QUrl>
 
 #include <spdlog/spdlog.h>
@@ -170,6 +166,23 @@ namespace {
     /**
      * @brief the params of a JSON-RPC message, without copying them.
      */
+    /**
+     * @param keep_open false closes the connection after the response.
+     */
+    auto make_http_response(int status, const QByteArray &reason, const QByteArray &content_type,
+        const QByteArray &body, bool keep_open, std::map<QByteArray, QByteArray> headers = {})
+        -> http_response
+    {
+        http_response response;
+        response.status = status;
+        response.reason = reason;
+        response.content_type = content_type;
+        response.body = body;
+        response.headers = std::move(headers);
+        response.close = !keep_open;
+        return response;
+    }
+
     auto params_of(const nlohmann::json &message) -> const nlohmann::json &
     {
         static const auto empty = nlohmann::json::object();
@@ -197,6 +210,14 @@ auto mcp_completion::is_abandoned() const -> bool
 mcp_server::mcp_server(QObject *parent, const mcp_server_limits &limits)
     : QObject(parent)
     , m_limits(limits)
+    , m_http(new http_server(
+          [this](const http_request &request, http_server::responder respond,
+              http_server::abandoned_check is_abandoned) {
+              handle_request(request, std::move(respond), std::move(is_abandoned));
+          },
+          http_server_limits{limits.max_header_size, limits.max_body_size, limits.max_connections,
+              limits.idle_timeout, limits.max_pending_output},
+          "MCP server", this))
 {}
 
 mcp_server::~mcp_server()
@@ -219,153 +240,42 @@ auto mcp_server::register_tool(mcp_tool tool) -> void
     m_tools.push_back(std::move(tool));
 }
 
-auto mcp_server::open_listeners(uint16_t port) -> std::vector<QTcpServer *>
-{
-    /**
-     * @brief with port 0 the IPv4 listener picks a free port, which another program may hold on
-     * the IPv6 loopback address; another free port is tried then.
-     */
-    constexpr int MAX_ATTEMPTS = 5;
-
-    for (int attempt = 0; attempt < MAX_ATTEMPTS; ++attempt)
-    {
-        /**
-         * Loopback only: the server grants full control over the UI (and thereby over the mains
-         * power of connected sockets) without any authentication.
-         */
-        auto *ipv4 = new QTcpServer(this);
-        if (!ipv4->listen(QHostAddress::LocalHost, port))
-        {
-            m_error = ipv4->errorString();
-            delete ipv4;
-            return {};
-        }
-
-        auto *ipv6 = new QTcpServer(this);
-        if (ipv6->listen(QHostAddress::LocalHostIPv6, ipv4->serverPort()))
-        {
-            return {ipv4, ipv6};
-        }
-
-        const auto error = ipv6->serverError();
-        const auto error_string = ipv6->errorString();
-        delete ipv6;
-
-        if (error != QAbstractSocket::AddressInUseError)
-        {
-            /**
-             * IPv6 is disabled or unavailable on this system: nothing can reach the server
-             * through ::1 then, IPv4 alone serves every client.
-             */
-            SPDLOG_LOGGER_WARN(APP_LOGGER,
-                "MCP server listens on IPv4 only, the IPv6 loopback address is unavailable: {}",
-                error_string.toStdString());
-            return {ipv4};
-        }
-
-        delete ipv4;
-
-        /**
-         * A requested port held by another program on ::1 fails the start: clients resolving
-         * "localhost" to ::1 would reach that program instead of this server.
-         */
-        if (port != 0)
-        {
-            m_error = QStringLiteral("The port is in use on the IPv6 loopback address: %1")
-                          .arg(error_string);
-            return {};
-        }
-    }
-
-    m_error = QStringLiteral("No port is free on both loopback addresses.");
-    return {};
-}
-
 auto mcp_server::start(uint16_t port) -> bool
 {
-    /**
-     * @brief open the new listeners before touching the current ones: if the port cannot be
-     * opened (e.g. it is taken), a running server keeps serving on its old port instead of
-     * leaving the client without any way back.
-     */
-    auto listeners = open_listeners(port);
-    if (listeners.empty())
+    if (!m_http->start(port))
     {
         SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed starting the MCP server on port {}: {}", port,
-            m_error.toStdString());
+            m_http->error_string().toStdString());
         return false;
     }
 
-    stop();
-
-    m_listeners = std::move(listeners);
-    for (auto *listener : m_listeners)
-    {
-        QObject::connect(listener, &QTcpServer::newConnection, this,
-            [this, listener]() { on_new_connection(listener); });
-    }
-
-    m_error.clear();
     SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP server is listening on {} ({}).", endpoint().toStdString(),
-        m_listeners.size() > 1 ? "IPv4 and IPv6" : "IPv4 only");
+        m_http->is_dual_stack() ? "IPv4 and IPv6" : "IPv4 only");
     return true;
 }
 
 auto mcp_server::stop() -> void
 {
-    if (!m_listeners.empty())
+    if (m_http->is_running())
     {
-        /**
-         * Accepted connections are re-parented to this object (see on_new_connection()), so
-         * deleting the listeners does not cut off responses still being flushed below.
-         */
-        for (auto *listener : m_listeners)
-        {
-            listener->close();
-            delete listener;
-        }
-
-        m_listeners.clear();
         SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP server was stopped.");
     }
 
     /**
-     * Collect the sockets first: closing a socket may emit disconnected() synchronously, which
-     * erases it from the connection map. A graceful close is used instead of abort() so that a
-     * response still in the write buffer is delivered; requests arriving afterwards are ignored as
-     * the socket left the connection map.
-     *
      * A connection with a request in progress (e.g. the very click that switched the server off)
-     * stays until it is answered, then closes (see finish_exchange()).
+     * stays until it is answered, then closes.
      */
-    std::vector<QTcpSocket *> sockets;
-    for (auto it = m_connections.begin(); it != m_connections.end();)
-    {
-        if (it->second.is_waiting)
-        {
-            it->second.is_closing = true;
-            ++it;
-            continue;
-        }
-
-        sockets.push_back(it->first);
-        it = m_connections.erase(it);
-    }
-
-    for (auto *socket : sockets)
-    {
-        socket->disconnectFromHost();
-    }
+    m_http->stop();
 }
 
 auto mcp_server::is_running() const -> bool
 {
-    return !m_listeners.empty();
+    return m_http->is_running();
 }
 
 auto mcp_server::port() const -> uint16_t
 {
-    return m_listeners.empty() ? 0 : m_listeners.front()->serverPort();
+    return m_http->port();
 }
 
 auto mcp_server::endpoint() const -> QString
@@ -375,344 +285,24 @@ auto mcp_server::endpoint() const -> QString
 
 auto mcp_server::error_string() const -> QString
 {
-    return m_error;
+    return m_http->error_string();
 }
 
-auto mcp_server::on_new_connection(QTcpServer *listener) -> void
+auto mcp_server::handle_request(const http_request &request, http_server::responder respond,
+    http_server::abandoned_check is_abandoned) -> void
 {
-    while (listener->hasPendingConnections())
-    {
-        auto *socket = listener->nextPendingConnection();
-        if (socket == nullptr)
-        {
-            continue;
-        }
-
-        /**
-         * The listeners are replaced when the port changes; owning the socket here keeps a
-         * connection alive until its pending response is delivered.
-         */
-        socket->setParent(this);
-
-        if (m_connections.size() >= m_limits.max_connections)
-        {
-            SPDLOG_LOGGER_WARN(APP_LOGGER,
-                "MCP server refused a connection, {} connections are already open.",
-                m_limits.max_connections);
-
-            QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-            send_response(socket, 503, "Service Unavailable", "text/plain",
-                "Too many open connections.", false, {{"Retry-After", "1"}});
-            continue;
-        }
-
-        auto *idle_timer = new QTimer(socket);
-        idle_timer->setSingleShot(true);
-        idle_timer->setInterval(m_limits.idle_timeout);
-        QObject::connect(idle_timer, &QTimer::timeout, socket, [socket]() {
-            SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server closes an idle connection.");
-
-            /**
-             * A graceful close waits until all pending data was written, which never happens for
-             * a client that stopped reading; its unsent responses would be held forever.
-             */
-            if (socket->bytesToWrite() > 0)
-            {
-                socket->abort();
-                return;
-            }
-
-            socket->disconnectFromHost();
-        });
-        idle_timer->start();
-
-        m_connections[socket] = connection{{}, idle_timer};
-
-        QObject::connect(
-            socket, &QTcpSocket::readyRead, this, [this, socket]() { on_ready_read(socket); });
-        QObject::connect(socket, &QTcpSocket::bytesWritten, this,
-            [this, socket]() { on_bytes_written(socket); });
-        QObject::connect(socket, &QTcpSocket::disconnected, this, [this, socket]() {
-            m_connections.erase(socket);
-            socket->deleteLater();
-        });
-    }
-}
-
-auto mcp_server::on_ready_read(QTcpSocket *socket) -> void
-{
-    auto connection_it = m_connections.find(socket);
-    if (connection_it == m_connections.end())
-    {
-        return;
-    }
-
-    auto &state = connection_it->second;
-    if (state.is_closing)
-    {
-        socket->readAll();
-        return;
-    }
-
-    state.buffer.append(socket->readAll());
-
-    if (state.is_waiting || state.is_scheduled || state.is_paused)
-    {
-        /**
-         * Requests pipelined behind a pending asynchronous call, or behind requests not yet
-         * served, stay buffered until their turn; a client that keeps sending meanwhile is cut
-         * off instead of growing the buffer without bound.
-         */
-        if (state.buffer.size() > m_limits.max_header_size + m_limits.max_body_size)
-        {
-            SPDLOG_LOGGER_WARN(APP_LOGGER,
-                "MCP server closes a connection that kept sending while requests were pending.");
-            socket->abort();
-            return;
-        }
-
-        if (state.is_waiting)
-        {
-            return;
-        }
-    }
-
-    state.idle_timer->start();
-    if (!state.is_scheduled && !state.is_paused)
-    {
-        process_buffer(socket);
-    }
-}
-
-auto mcp_server::on_bytes_written(QTcpSocket *socket) -> void
-{
-    const auto connection_it = m_connections.find(socket);
-    if (connection_it == m_connections.end())
-    {
-        return;
-    }
-
-    auto &state = connection_it->second;
-
-    /**
-     * @brief a client reading a large response is active even if it sends nothing meanwhile.
-     */
-    if (!state.is_waiting)
-    {
-        state.idle_timer->start();
-    }
-
-    if (state.is_paused && socket->bytesToWrite() <= m_limits.max_pending_output)
-    {
-        state.is_paused = false;
-        schedule_processing(socket);
-    }
-}
-
-auto mcp_server::schedule_processing(QTcpSocket *socket) -> void
-{
-    const auto connection_it = m_connections.find(socket);
-    if (connection_it == m_connections.end() || connection_it->second.is_scheduled)
-    {
-        return;
-    }
-
-    connection_it->second.is_scheduled = true;
-
-    const QPointer<QTcpSocket> guard(socket);
-    QTimer::singleShot(0, this, [this, guard]() {
-        if (guard == nullptr)
-        {
-            return;
-        }
-
-        const auto it = m_connections.find(guard.data());
-        if (it == m_connections.end())
-        {
-            return;
-        }
-
-        it->second.is_scheduled = false;
-        process_buffer(guard);
-    });
-}
-
-auto mcp_server::process_buffer(QTcpSocket *socket) -> void
-{
-    const auto connection_it = m_connections.find(socket);
-    if (connection_it == m_connections.end() || connection_it->second.is_waiting ||
-        socket->state() != QAbstractSocket::ConnectedState)
-    {
-        return;
-    }
-
-    if (socket->bytesToWrite() > m_limits.max_pending_output)
-    {
-        /**
-         * Resumed by on_bytes_written() once the client has read enough.
-         */
-        connection_it->second.is_paused = true;
-        return;
-    }
-
-    auto request = take_request(socket, connection_it->second.buffer);
-    if (!request.has_value())
-    {
-        return;
-    }
-
-    /**
-     * @brief this runs from socket and timer signals: an exception escaping into the Qt event
-     * loop would end the application, so a failing request only costs its connection.
-     */
-    try
-    {
-        handle_http_request(socket, request.value());
-    }
-    catch (const std::exception &exception)
-    {
-        SPDLOG_LOGGER_ERROR(
-            APP_LOGGER, "MCP server failed to handle a request: {}", exception.what());
-        fail_connection(socket);
-        return;
-    }
-    catch (...)
-    {
-        SPDLOG_LOGGER_ERROR(APP_LOGGER, "MCP server failed to handle a request.");
-        fail_connection(socket);
-        return;
-    }
-
-    /**
-     * The handler may have closed the socket or started an asynchronous call, which resumes
-     * serving once answered.
-     */
-    const auto after_it = m_connections.find(socket);
-    if (after_it != m_connections.end() && !after_it->second.is_waiting &&
-        !after_it->second.buffer.isEmpty() && socket->state() == QAbstractSocket::ConnectedState)
-    {
-        schedule_processing(socket);
-    }
-}
-
-auto mcp_server::fail_connection(QTcpSocket *socket) -> void
-{
-    try
-    {
-        if (socket->state() == QAbstractSocket::ConnectedState)
-        {
-            send_response(socket, 500, "Internal Server Error", "text/plain",
-                "Internal server error.", false);
-            return;
-        }
-    }
-    catch (...)
-    {
-        /**
-         * Nothing more can be done for this connection than to drop it.
-         */
-    }
-
-    socket->abort();
-}
-
-auto mcp_server::take_request(QTcpSocket *socket, QByteArray &buffer) -> std::optional<http_request>
-{
-    const auto header_end = buffer.indexOf("\r\n\r\n");
-    if (header_end < 0)
-    {
-        if (buffer.size() > m_limits.max_header_size)
-        {
-            send_response(socket, 431, "Request Header Fields Too Large", "text/plain",
-                "Request headers are too large.", false);
-        }
-
-        return std::nullopt;
-    }
-
-    http_request request;
-
-    const auto lines = buffer.left(header_end).split('\n');
-    const auto request_line = lines.value(0).trimmed().split(' ');
-    if (request_line.size() != 3)
-    {
-        send_response(socket, 400, "Bad Request", "text/plain", "Malformed request line.", false);
-        return std::nullopt;
-    }
-
-    request.method = request_line[0];
-    request.path = request_line[1];
-    request.version = request_line[2];
-
-    for (qsizetype line_index = 1; line_index < lines.size(); ++line_index)
-    {
-        const auto &line = lines[line_index];
-        const auto colon = line.indexOf(':');
-        if (colon <= 0)
-        {
-            continue;
-        }
-
-        request.headers[line.left(colon).trimmed().toLower()] = line.mid(colon + 1).trimmed();
-    }
-
-    qsizetype content_length = 0;
-    if (const auto it = request.headers.find("content-length"); it != request.headers.end())
-    {
-        bool is_valid = false;
-        content_length = it->second.toLongLong(&is_valid);
-        if (!is_valid || content_length < 0)
-        {
-            send_response(
-                socket, 400, "Bad Request", "text/plain", "Invalid Content-Length.", false);
-            return std::nullopt;
-        }
-    }
-    else if (request.headers.count("transfer-encoding") > 0)
-    {
-        send_response(socket, 411, "Length Required", "text/plain",
-            "Chunked transfer encoding is not supported.", false);
-        return std::nullopt;
-    }
-
-    if (content_length > m_limits.max_body_size)
-    {
-        send_response(
-            socket, 413, "Content Too Large", "text/plain", "Request body is too large.", false);
-        return std::nullopt;
-    }
-
-    const auto body_start = header_end + 4;
-    if (buffer.size() - body_start < content_length)
-    {
-        return std::nullopt;
-    }
-
-    request.body = buffer.mid(body_start, content_length);
-    buffer.remove(0, body_start + content_length);
-
-    return request;
-}
-
-auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &request) -> void
-{
-    bool keep_alive = request.version != "HTTP/1.0";
-    if (const auto it = request.headers.find("connection"); it != request.headers.end())
-    {
-        keep_alive = it->second.toLower() != "close";
-    }
-
     /**
      * @brief DNS rebinding protection required by the MCP transport specification: a browser
      * page from a foreign origin must not be able to drive the application.
      */
     if (const auto it = request.headers.find("origin"); it != request.headers.end())
     {
-        if (!is_allowed_origin(it->second, socket->localPort()))
+        if (!is_allowed_origin(it->second, request.local_port))
         {
             SPDLOG_LOGGER_WARN(APP_LOGGER, "MCP server rejected a request from origin '{}'.",
                 it->second.toStdString());
-            send_response(socket, 403, "Forbidden", "text/plain", "Origin is not allowed.", false);
+            respond(make_http_response(
+                403, "Forbidden", "text/plain", "Origin is not allowed.", false));
             return;
         }
     }
@@ -728,7 +318,8 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         {
             SPDLOG_LOGGER_WARN(APP_LOGGER, "MCP server rejected a request for host '{}'.",
                 it->second.toStdString());
-            send_response(socket, 403, "Forbidden", "text/plain", "Host is not allowed.", false);
+            respond(
+                make_http_response(403, "Forbidden", "text/plain", "Host is not allowed.", false));
             return;
         }
     }
@@ -736,7 +327,7 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
     const auto path = request.path.split('?').value(0);
     if (path != MCP_PATH)
     {
-        send_response(socket, 404, "Not Found", "text/plain", "Not found.", keep_alive);
+        respond(make_http_response(404, "Not Found", "text/plain", "Not found.", true));
         return;
     }
 
@@ -746,8 +337,8 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
          * GET would open a server-to-client SSE stream and DELETE would end a session; the
          * server offers neither, which the transport specification allows via 405.
          */
-        send_response(socket, 405, "Method Not Allowed", "text/plain", "Only POST is supported.",
-            keep_alive, {{"Allow", "POST"}});
+        respond(make_http_response(405, "Method Not Allowed", "text/plain",
+            "Only POST is supported.", true, {{"Allow", "POST"}}));
         return;
     }
 
@@ -756,8 +347,8 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
     {
         SPDLOG_LOGGER_WARN(APP_LOGGER, "MCP server rejected a request with Content-Type '{}'.",
             content_type != request.headers.end() ? content_type->second.toStdString() : "");
-        send_response(socket, 415, "Unsupported Media Type", "text/plain",
-            "Content-Type must be application/json.", keep_alive);
+        respond(make_http_response(415, "Unsupported Media Type", "text/plain",
+            "Content-Type must be application/json.", true));
         return;
     }
 
@@ -774,8 +365,8 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         {
             const auto response = make_error(nullptr, jsonrpc_code::INVALID_REQUEST,
                 "Unsupported MCP protocol version: " + version);
-            send_response(
-                socket, 400, "Bad Request", "application/json", to_body(response), keep_alive);
+            respond(make_http_response(
+                400, "Bad Request", "application/json", to_body(response), true));
             return;
         }
     }
@@ -784,8 +375,8 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
     {
         const auto response = make_error(nullptr, jsonrpc_code::INVALID_REQUEST,
             "JSON nesting exceeds " + std::to_string(m_limits.max_json_depth) + " levels.");
-        send_response(
-            socket, 400, "Bad Request", "application/json", to_body(response), keep_alive);
+        respond(
+            make_http_response(400, "Bad Request", "application/json", to_body(response), true));
         return;
     }
 
@@ -799,8 +390,8 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
     {
         const auto response = make_error(
             nullptr, jsonrpc_code::PARSE_ERROR, std::string("Parse error: ") + exception.what());
-        send_response(
-            socket, 400, "Bad Request", "application/json", to_body(response), keep_alive);
+        respond(
+            make_http_response(400, "Bad Request", "application/json", to_body(response), true));
         return;
     }
 
@@ -809,9 +400,9 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         /**
          * JSON-RPC answers an empty batch with a single error rather than an empty array.
          */
-        send_response(socket, 200, "OK", "application/json",
+        respond(make_http_response(200, "OK", "application/json",
             to_body(make_error(nullptr, jsonrpc_code::INVALID_REQUEST, "Batch must not be empty.")),
-            keep_alive);
+            true));
         return;
     }
 
@@ -820,88 +411,42 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         const auto response = make_error(nullptr, jsonrpc_code::INVALID_REQUEST,
             "Batch must not hold more than " + std::to_string(m_limits.max_batch_size) +
                 " requests.");
-        send_response(
-            socket, 400, "Bad Request", "application/json", to_body(response), keep_alive);
-        return;
-    }
-
-    const auto connection_it = m_connections.find(socket);
-    if (connection_it == m_connections.end())
-    {
+        respond(
+            make_http_response(400, "Bad Request", "application/json", to_body(response), true));
         return;
     }
 
     /**
      * @brief the connection serves no further request until every message of this one is
-     * answered, which keeps the responses in request order. Most messages are answered right
-     * away; tool calls may answer later.
+     * answered (see http_server), which keeps the responses in request order. Most messages are
+     * answered right away; tool calls may answer later.
      */
-    connection_it->second.is_waiting = true;
-    connection_it->second.idle_timer->stop();
-
     /**
      * Batches were removed from the 2025-06-18 revision but older clients may still send them;
      * their messages are answered together once the last one is.
      */
     const bool is_batch = message.is_array();
     const size_t count = is_batch ? message.size() : 1;
-    auto pending = std::make_shared<exchange>(
-        exchange{is_batch, keep_alive, count, std::vector<std::optional<nlohmann::json>>(count)});
-
-    const QPointer<mcp_server> self(this);
-    const QPointer<QTcpSocket> guard(socket);
-
-    /**
-     * A connection the server closes after the answer (see stop()) still waits for it.
-     */
-    const auto is_abandoned = [self, guard]() {
-        return self == nullptr || guard == nullptr ||
-               guard->state() != QAbstractSocket::ConnectedState;
-    };
+    auto pending = std::make_shared<exchange>(exchange{
+        is_batch, count, std::vector<std::optional<nlohmann::json>>(count), std::move(respond)});
 
     for (size_t index = 0; index < count; ++index)
     {
         dispatch_message(
             is_batch ? message.at(index) : message,
-            [self, guard, pending, index](std::optional<nlohmann::json> response) {
+            [pending, index](std::optional<nlohmann::json> response) {
                 pending->responses[index] = std::move(response);
-                if (--pending->remaining == 0 && self != nullptr && guard != nullptr)
+                if (--pending->remaining == 0)
                 {
-                    self->finish_exchange(guard, *pending);
+                    finish_exchange(*pending);
                 }
             },
             is_abandoned);
     }
 }
 
-auto mcp_server::finish_exchange(QTcpSocket *socket, const exchange &done) -> void
+auto mcp_server::finish_exchange(const exchange &done) -> void
 {
-    const auto connection_it = m_connections.find(socket);
-    if (connection_it == m_connections.end())
-    {
-        return;
-    }
-
-    /**
-     * @brief a connection of a server that was stopped meanwhile gets its answer, then closes
-     * (see stop()).
-     */
-    const bool is_closing = connection_it->second.is_closing;
-    if (is_closing)
-    {
-        m_connections.erase(connection_it);
-    }
-    else
-    {
-        connection_it->second.is_waiting = false;
-        connection_it->second.idle_timer->start();
-    }
-
-    if (socket->state() != QAbstractSocket::ConnectedState)
-    {
-        return;
-    }
-
     std::optional<nlohmann::json> response;
     if (done.is_batch)
     {
@@ -924,27 +469,18 @@ auto mcp_server::finish_exchange(QTcpSocket *socket, const exchange &done) -> vo
         response = done.responses.front();
     }
 
-    const bool keep_alive = done.keep_alive && !is_closing;
     if (!response.has_value())
     {
         /**
          * Notifications and responses get an empty 202 Accepted as per the transport
          * specification.
          */
-        send_response(socket, 202, "Accepted", "", {}, keep_alive);
+        done.respond(make_http_response(202, "Accepted", "", {}, true));
     }
     else
     {
-        send_response(socket, 200, "OK", "application/json", to_body(response.value()), keep_alive);
-    }
-
-    /**
-     * Requests that arrived meanwhile are served on the next event loop iteration, so that an
-     * answer given from within a handler does not recurse into it.
-     */
-    if (!is_closing)
-    {
-        schedule_processing(socket);
+        done.respond(
+            make_http_response(200, "OK", "application/json", to_body(response.value()), true));
     }
 }
 
@@ -1279,58 +815,4 @@ auto mcp_server::is_allowed_host(const QByteArray &host) -> bool
     const QUrl url(QStringLiteral("http://") + QString::fromLatin1(host));
     return url.isValid() && url.userInfo().isEmpty() && url.path().isEmpty() && !url.hasQuery() &&
            !url.hasFragment() && is_loopback_host(url.host());
-}
-
-auto mcp_server::send_response(QTcpSocket *socket, int status, const QByteArray &reason,
-    const QByteArray &content_type, const QByteArray &body, bool keep_alive,
-    const std::map<QByteArray, QByteArray> &extra_headers) const -> void
-{
-    QByteArray response;
-    response.append("HTTP/1.1 ");
-    response.append(QByteArray::number(status));
-    response.append(' ');
-    response.append(reason);
-    response.append("\r\n");
-
-    if (!content_type.isEmpty())
-    {
-        response.append("Content-Type: ");
-        response.append(content_type);
-        response.append("\r\n");
-    }
-
-    response.append("Content-Length: ");
-    response.append(QByteArray::number(body.size()));
-    response.append("\r\n");
-
-    if (keep_alive)
-    {
-        response.append("Connection: keep-alive\r\nKeep-Alive: timeout=");
-        const auto seconds = std::max<qlonglong>(
-            1, std::chrono::ceil<std::chrono::seconds>(m_limits.idle_timeout).count());
-        response.append(QByteArray::number(seconds));
-        response.append("\r\n");
-    }
-    else
-    {
-        response.append("Connection: close\r\n");
-    }
-
-    for (const auto &[name, value] : extra_headers)
-    {
-        response.append(name);
-        response.append(": ");
-        response.append(value);
-        response.append("\r\n");
-    }
-
-    response.append("\r\n");
-    response.append(body);
-
-    socket->write(response);
-
-    if (!keep_alive)
-    {
-        socket->disconnectFromHost();
-    }
 }
