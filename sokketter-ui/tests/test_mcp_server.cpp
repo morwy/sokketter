@@ -135,6 +135,25 @@ TEST_F(mcp_server_test, failing_tools_are_reported_as_tool_errors)
     EXPECT_EQ(text_of(mistyped).rfind("Invalid arguments: ", 0), 0U);
 }
 
+TEST_F(mcp_server_test, missing_or_null_arguments_are_an_empty_object)
+{
+    /**
+     * The later tool reads its arguments with json::value(), which throws on anything but an
+     * object: both calls only succeed if the tool is handed an empty object.
+     */
+    const auto responses = run_client([port = m_port]() {
+        test_client client(port);
+        return std::vector<json>{client.call(make_rpc(1, "tools/call", {{"name", "later"}})),
+            client.call(make_rpc(2, "tools/call", {{"name", "later"}, {"arguments", nullptr}}))};
+    });
+
+    for (const auto &response : responses)
+    {
+        EXPECT_EQ(response["result"]["isError"], false) << response.dump();
+        EXPECT_EQ(text_of(response), "done");
+    }
+}
+
 TEST_F(mcp_server_test, invalid_tool_calls_are_json_rpc_errors)
 {
     const auto responses = run_client([port = m_port]() {

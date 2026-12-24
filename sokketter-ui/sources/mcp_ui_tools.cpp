@@ -780,30 +780,50 @@ namespace {
         }
     };
 
-    auto resolve_target(QMainWindow *main_window, const json &arguments) -> target
+    /**
+     * @brief the target arguments of a tool call, read and checked once. Small enough to be kept
+     * by a deferred click, which resolves it again when it runs.
+     */
+    struct target_spec
     {
-        const auto widget_name = optional_string(arguments, "widget");
-        const auto list_name = optional_string(arguments, "list");
-        auto row = optional_int(arguments, "row");
-        const auto device_id = optional_string(arguments, "id");
+        std::optional<std::string> widget_name;
+        std::optional<std::string> list_name;
+        std::optional<int> row;
+        std::optional<std::string> device_id;
+    };
 
-        if (row.has_value() && device_id.has_value())
+    auto parse_target(const json &arguments) -> target_spec
+    {
+        target_spec spec{optional_string(arguments, "widget"), optional_string(arguments, "list"),
+            optional_int(arguments, "row"), optional_string(arguments, "id")};
+
+        if (spec.row.has_value() && spec.device_id.has_value())
         {
             throw mcp_tool_error("Give either 'row' or 'id', not both.");
         }
 
-        if (list_name.has_value() != (row.has_value() || device_id.has_value()))
+        if (spec.list_name.has_value() != (spec.row.has_value() || spec.device_id.has_value()))
         {
             throw mcp_tool_error("'list' must be given together with 'row' or 'id'.");
         }
 
+        if (!spec.list_name.has_value() && !spec.widget_name.has_value())
+        {
+            throw mcp_tool_error("Either 'widget' or 'list' + 'row' must be given.");
+        }
+
+        return spec;
+    }
+
+    auto resolve_target(const target_spec &spec) -> target
+    {
+        const auto &widget_name = spec.widget_name;
+        const auto &list_name = spec.list_name;
+        const auto &device_id = spec.device_id;
+        auto row = spec.row;
+
         if (!list_name.has_value())
         {
-            if (!widget_name.has_value())
-            {
-                throw mcp_tool_error("Either 'widget' or 'list' + 'row' must be given.");
-            }
-
             return target{find_named_widget(widget_name.value())};
         }
 
@@ -1000,10 +1020,10 @@ namespace {
      * click goes to the row now showing the same device or socket instead of whatever moved into
      * the old position.
      */
-    auto resolve_again(QMainWindow *main_window, json arguments, const target &original,
+    auto resolve_again(target_spec spec, const target &original,
         const QPointer<QListWidget> &original_list) -> target
     {
-        if (original.identity.has_value() && arguments.contains("row"))
+        if (original.identity.has_value() && spec.row.has_value())
         {
             const auto row =
                 original_list != nullptr ? find_row(original_list, original.identity.value()) : -1;
@@ -1013,10 +1033,10 @@ namespace {
                     "The row showing " + original.identity.value() + " is no longer listed.");
             }
 
-            arguments["row"] = row;
+            spec.row = row;
         }
 
-        return resolve_target(main_window, arguments);
+        return resolve_target(spec);
     }
 
     auto perform_click(const target &resolved, bool is_double_click) -> void
@@ -1056,63 +1076,64 @@ namespace {
     auto click_tool(QMainWindow *main_window, const json &arguments, const mcp_completion &complete)
         -> void
     {
-        const auto resolved = resolve_target(main_window, arguments);
+        auto spec = parse_target(arguments);
         const bool is_double_click = arguments.value("double_click", false);
+        const auto resolved = resolve_target(spec);
         ensure_clickable(resolved);
 
         const QPointer<QListWidget> original_list(resolved.list);
-        defer(main_window,
-            [main_window, arguments, resolved, original_list, is_double_click, complete]() {
-                target current;
-                try
-                {
-                    current = resolve_again(main_window, arguments, resolved, original_list);
-                    ensure_clickable(current);
-                }
-                catch (const mcp_tool_error &error)
-                {
-                    SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP click was not performed: {}", error.what());
-                    APP_LOGGER->flush();
-                    complete([message = std::string(error.what())]() -> json {
-                        throw mcp_tool_error("The click was not performed: " + message);
-                    });
-                    return;
-                }
-                catch (...)
-                {
-                    /**
-                     * Runs from a timer: nothing may escape into the event loop.
-                     */
-                    complete([exception = std::current_exception()]() -> json {
-                        std::rethrow_exception(exception);
-                    });
-                    return;
-                }
-
-                const auto label = target_label(current);
-                QTimer::singleShot(0, main_window, [complete, label, is_double_click]() {
-                    complete([&label, is_double_click]() {
-                        auto text = std::string(is_double_click ? "Double-clicked " : "Clicked ") +
-                                    label + ".";
-                        if (auto *modal = QApplication::activeModalWidget())
-                        {
-                            text += " The dialog '" + to_std(modal->windowTitle()) +
-                                    "' is open now; answer it with answer_dialog.";
-                        }
-                        else
-                        {
-                            text += " Call wait_for_idle to observe the result.";
-                        }
-
-                        return json::array({text_content(text)});
-                    });
-                });
-
-                SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP {} {}.",
-                    is_double_click ? "double-clicked" : "clicked", log_subject(current));
+        defer(main_window, [main_window, spec = std::move(spec), resolved, original_list,
+                               is_double_click, complete]() {
+            target current;
+            try
+            {
+                current = resolve_again(spec, resolved, original_list);
+                ensure_clickable(current);
+            }
+            catch (const mcp_tool_error &error)
+            {
+                SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP click was not performed: {}", error.what());
                 APP_LOGGER->flush();
-                perform_click(current, is_double_click);
+                complete([message = std::string(error.what())]() -> json {
+                    throw mcp_tool_error("The click was not performed: " + message);
+                });
+                return;
+            }
+            catch (...)
+            {
+                /**
+                 * Runs from a timer: nothing may escape into the event loop.
+                 */
+                complete([exception = std::current_exception()]() -> json {
+                    std::rethrow_exception(exception);
+                });
+                return;
+            }
+
+            const auto label = target_label(current);
+            QTimer::singleShot(0, main_window, [complete, label, is_double_click]() {
+                complete([&label, is_double_click]() {
+                    auto text =
+                        std::string(is_double_click ? "Double-clicked " : "Clicked ") + label + ".";
+                    if (auto *modal = QApplication::activeModalWidget())
+                    {
+                        text += " The dialog '" + to_std(modal->windowTitle()) +
+                                "' is open now; answer it with answer_dialog.";
+                    }
+                    else
+                    {
+                        text += " Call wait_for_idle to observe the result.";
+                    }
+
+                    return json::array({text_content(text)});
+                });
             });
+
+            SPDLOG_LOGGER_INFO(APP_LOGGER, "MCP {} {}.",
+                is_double_click ? "double-clicked" : "clicked", log_subject(current));
+            APP_LOGGER->flush();
+            perform_click(current, is_double_click);
+        });
     }
 
     auto set_text_tool(QMainWindow *main_window, const json &arguments) -> json
@@ -1122,7 +1143,7 @@ namespace {
             throw mcp_tool_error("'text' must be given as a string.");
         }
 
-        const auto resolved = resolve_target(main_window, arguments);
+        const auto resolved = resolve_target(parse_target(arguments));
 
         auto *line_edit = qobject_cast<QLineEdit *>(resolved.widget);
         if (line_edit == nullptr)

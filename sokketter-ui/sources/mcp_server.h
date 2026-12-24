@@ -262,10 +262,11 @@ private:
 
     /**
      * @brief validates the parameters of a tools/call request.
-     * @return the tool and its arguments object; throws a JSON-RPC error for invalid parameters.
+     * @return the tool and its arguments object, which refers into params (or to a shared empty
+     * object) instead of copying it; throws a JSON-RPC error for invalid parameters.
      */
     [[nodiscard]] auto find_tool_call(const nlohmann::json &params) const
-        -> std::pair<const mcp_tool *, nlohmann::json>;
+        -> std::pair<const mcp_tool *, const nlohmann::json *>;
 
     /**
      * @brief runs a tool and wraps its content, or its tool-level failure, into a tool result.

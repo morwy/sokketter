@@ -1132,7 +1132,7 @@ auto mcp_server::handle_tools_list() const -> nlohmann::json
 }
 
 auto mcp_server::find_tool_call(const nlohmann::json &params) const
-    -> std::pair<const mcp_tool *, nlohmann::json>
+    -> std::pair<const mcp_tool *, const nlohmann::json *>
 {
     if (!params.is_object() || !params.contains("name") || !params["name"].is_string())
     {
@@ -1147,25 +1147,30 @@ auto mcp_server::find_tool_call(const nlohmann::json &params) const
         throw jsonrpc_error{jsonrpc_code::INVALID_PARAMS, "Unknown tool: " + name};
     }
 
-    auto arguments = params.value("arguments", nlohmann::json::object());
-    if (arguments.is_null())
+    static const auto no_arguments = nlohmann::json::object();
+    const auto arguments_it = params.find("arguments");
+    if (arguments_it == params.end() || arguments_it->is_null())
     {
-        arguments = nlohmann::json::object();
+        return {&*tool_it, &no_arguments};
     }
 
-    if (!arguments.is_object())
+    if (!arguments_it->is_object())
     {
         throw jsonrpc_error{jsonrpc_code::INVALID_PARAMS, "Tool arguments must be an object."};
     }
 
-    return {&*tool_it, std::move(arguments)};
+    return {&*tool_it, &*arguments_it};
 }
 
 auto mcp_server::start_tool_call(const nlohmann::json &id, const nlohmann::json &params,
     const responder &respond, const std::function<bool()> &is_abandoned) -> void
 {
+    /**
+     * @attention arguments refers into params: handlers receive it by reference and must copy
+     * whatever they keep beyond the call.
+     */
     const mcp_tool *tool = nullptr;
-    nlohmann::json arguments;
+    const nlohmann::json *arguments = nullptr;
     try
     {
         std::tie(tool, arguments) = find_tool_call(params);
@@ -1205,14 +1210,14 @@ auto mcp_server::start_tool_call(const nlohmann::json &id, const nlohmann::json 
      */
     try
     {
-        ensure_known_arguments(*tool, arguments);
+        ensure_known_arguments(*tool, *arguments);
         if (tool->async_handler)
         {
-            tool->async_handler(arguments, complete);
+            tool->async_handler(*arguments, complete);
         }
         else
         {
-            complete([tool, &arguments]() { return tool->handler(arguments); });
+            complete([tool, arguments]() { return tool->handler(*arguments); });
         }
     }
     catch (...)
