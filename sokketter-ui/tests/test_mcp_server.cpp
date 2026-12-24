@@ -889,3 +889,62 @@ TEST_F(mcp_server_test, unexpected_tool_exceptions_are_tool_errors)
 
     EXPECT_TRUE(responses[4].contains("result")) << responses[4].dump();
 }
+
+TEST_F(mcp_server_test, unknown_arguments_are_refused)
+{
+    m_server.register_tool({"async_echo", "Returns its text argument later.",
+        {{"type", "object"}, {"properties", {{"text", {{"type", "string"}}}}}}, nullptr,
+        [](const json &arguments, const mcp_completion &complete) {
+            complete(
+                [text = arguments.value("text", std::string())]() { return text_content(text); });
+        }});
+    m_server.register_tool({"open_echo", "Accepts any argument.",
+        {{"type", "object"}, {"properties", {{"text", {{"type", "string"}}}}},
+            {"additionalProperties", true}},
+        [](const json &arguments) {
+            return text_content(arguments.value("text", std::string()));
+        }});
+
+    const auto responses = run_client([port = m_port]() {
+        test_client client(port);
+        std::vector<json> result;
+        result.push_back(client.call(make_rpc(1, "tools/list")));
+        result.push_back(client.call(make_call(2, "echo", {{"text", "a"}, {"txt", "b"}})));
+        result.push_back(client.call(make_call(3, "async_echo", {{"txt", "b"}})));
+        result.push_back(client.call(make_call(4, "echo", {{"text", "a"}})));
+        result.push_back(client.call(make_call(5, "async_echo", {{"text", "a"}})));
+
+        /**
+         * Schemas without properties, or allowing additional ones, are not checked.
+         */
+        result.push_back(client.call(make_call(6, "later", {{"delay_ms", 1}, {"extra", 1}})));
+        result.push_back(client.call(make_call(7, "open_echo", {{"text", "a"}, {"extra", 1}})));
+        return result;
+    });
+
+    ASSERT_EQ(responses.size(), 7U);
+    for (const auto &tool : responses[0]["result"]["tools"])
+    {
+        if (tool["name"] == "echo" || tool["name"] == "async_echo")
+        {
+            EXPECT_EQ(tool["inputSchema"]["additionalProperties"], false) << tool.dump();
+        }
+        else if (tool["name"] == "open_echo")
+        {
+            EXPECT_EQ(tool["inputSchema"]["additionalProperties"], true) << tool.dump();
+        }
+        else
+        {
+            EXPECT_FALSE(tool["inputSchema"].contains("additionalProperties")) << tool.dump();
+        }
+    }
+
+    EXPECT_TRUE(responses[1]["result"]["isError"].get<bool>());
+    EXPECT_EQ(text_of(responses[1]), "Unknown argument 'txt'; 'echo' accepts: text.");
+    EXPECT_TRUE(responses[2]["result"]["isError"].get<bool>());
+    EXPECT_EQ(text_of(responses[2]), "Unknown argument 'txt'; 'async_echo' accepts: text.");
+    EXPECT_EQ(text_of(responses[3]), "a");
+    EXPECT_EQ(text_of(responses[4]), "a");
+    EXPECT_EQ(text_of(responses[5]), "done");
+    EXPECT_EQ(text_of(responses[6]), "a");
+}

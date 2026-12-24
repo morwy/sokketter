@@ -155,6 +155,49 @@ namespace {
     }
 
     /**
+     * @brief whether the tool's input schema lists its arguments and allows no others (see
+     * mcp_server::register_tool()).
+     */
+    auto has_closed_properties(const nlohmann::json &schema) -> bool
+    {
+        const auto properties = schema.find("properties");
+        const auto additional = schema.find("additionalProperties");
+        return properties != schema.end() && properties->is_object() &&
+               additional != schema.end() && *additional == false;
+    }
+
+    /**
+     * @brief refuses arguments the tool's input schema does not declare. A misspelled optional
+     * argument (doubleclick for double_click) would otherwise be ignored silently, and the call
+     * do something other than asked. Reported as a tool error, which the model can correct.
+     */
+    auto ensure_known_arguments(const mcp_tool &tool, const nlohmann::json &arguments) -> void
+    {
+        if (!has_closed_properties(tool.input_schema))
+        {
+            return;
+        }
+
+        const auto &properties = tool.input_schema["properties"];
+        for (const auto &[name, value] : arguments.items())
+        {
+            if (properties.contains(name))
+            {
+                continue;
+            }
+
+            std::string accepted;
+            for (const auto &[property, schema] : properties.items())
+            {
+                accepted += (accepted.empty() ? "" : ", ") + property;
+            }
+
+            throw mcp_tool_error("Unknown argument '" + name + "'; '" + tool.name +
+                                 "' accepts: " + (accepted.empty() ? "none" : accepted) + ".");
+        }
+    }
+
+    /**
      * @brief the params of a JSON-RPC message, without copying them.
      */
     auto params_of(const nlohmann::json &message) -> const nlohmann::json &
@@ -176,6 +219,16 @@ mcp_server::~mcp_server()
 
 auto mcp_server::register_tool(mcp_tool tool) -> void
 {
+    /**
+     * @brief a schema that lists its properties is taken as complete, and announced as such, so
+     * that clients see the same rule calls are checked against (see ensure_known_arguments()).
+     */
+    if (tool.input_schema.is_object() && tool.input_schema.contains("properties") &&
+        !tool.input_schema.contains("additionalProperties"))
+    {
+        tool.input_schema["additionalProperties"] = false;
+    }
+
     m_tools.push_back(std::move(tool));
 }
 
@@ -890,8 +943,10 @@ auto mcp_server::handle_tools_call(const nlohmann::json &params) const -> nlohma
      */
     SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server calls tool '{}'.", tool->name);
 
-    return run_tool(
-        tool->name, [&tool = tool, &arguments = arguments]() { return tool->handler(arguments); });
+    return run_tool(tool->name, [&tool = tool, &arguments = arguments]() {
+        ensure_known_arguments(*tool, arguments);
+        return tool->handler(arguments);
+    });
 }
 
 auto mcp_server::try_start_async_call(
@@ -997,6 +1052,7 @@ auto mcp_server::try_start_async_call(
      */
     try
     {
+        ensure_known_arguments(*tool, arguments);
         tool->async_handler(arguments, complete);
     }
     catch (...)
