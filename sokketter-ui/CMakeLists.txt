@@ -69,8 +69,14 @@ elseif(PLATFORM_OS_WINDOWS)
     list(APPEND FILE_EXTENSIONS *.rc)
 endif()
 
+#
+# Only sources/ and resources/ are collected, so that the sources of tests/ do not end up in the
+# application.
+#
 foreach(FILE_EXTENSION IN LISTS FILE_EXTENSIONS)
-    file (GLOB_RECURSE FOUND_FILES ${CMAKE_CURRENT_SOURCE_DIR}/${FILE_EXTENSION})
+    file (GLOB_RECURSE FOUND_FILES ${CMAKE_CURRENT_SOURCE_DIR}/sources/${FILE_EXTENSION})
+    set(PROJECT_FOLDER_FILES ${PROJECT_FOLDER_FILES} ${FOUND_FILES})
+    file (GLOB_RECURSE FOUND_FILES ${CMAKE_CURRENT_SOURCE_DIR}/resources/${FILE_EXTENSION})
     set(PROJECT_FOLDER_FILES ${PROJECT_FOLDER_FILES} ${FOUND_FILES})
 endforeach()
 
@@ -134,3 +140,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::Widgets Qt6::Concurrent Qt6::
 foreach (SOKKETTER_DEPENDENCY IN LISTS SOKKETTER_DEPENDENCIES)
     add_dependencies(${PROJECT_NAME} ${SOKKETTER_DEPENDENCY})
 endforeach()
+
+#
+# Add tests if available.
+#
+if(SOKKETTER_ENABLE_TESTING)
+    add_subdirectory(tests)
+endif()

@@ -1,0 +1,639 @@
+#include <mcp_server.h>
+
+#include <gtest/gtest.h>
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QHostAddress>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTimer>
+
+#include <chrono>
+#include <future>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <vector>
+
+using json = nlohmann::json;
+
+namespace {
+    constexpr int IO_TIMEOUT_MSEC = 5000;
+    constexpr auto CLIENT_DEADLINE = std::chrono::seconds(30);
+
+    /**
+     * @brief runs a blocking client on a worker thread while the calling (main) thread keeps the
+     * Qt event loop of the server turning, as the GUI thread does in the application.
+     */
+    template<typename F>
+    auto run_client(F client) -> decltype(client())
+    {
+        auto future = std::async(std::launch::async, std::move(client));
+        const auto deadline = std::chrono::steady_clock::now() + CLIENT_DEADLINE;
+        while (future.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready)
+        {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+            if (std::chrono::steady_clock::now() > deadline)
+            {
+                ADD_FAILURE() << "The client did not finish in time.";
+                break;
+            }
+        }
+
+        return future.get();
+    }
+
+    struct http_response
+    {
+        int status = 0;
+        std::map<std::string, std::string> headers;
+        std::string body;
+
+        [[nodiscard]] auto header(const std::string &name) const -> std::string
+        {
+            const auto it = headers.find(name);
+            return it != headers.end() ? it->second : std::string();
+        }
+
+        [[nodiscard]] auto as_json() const -> json
+        {
+            return json::parse(body);
+        }
+    };
+
+    auto make_request(const std::string &body,
+        const std::map<std::string, std::string> &headers = {}, const std::string &method = "POST",
+        const std::string &path = "/mcp") -> QByteArray
+    {
+        std::string request = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+        request +=
+            "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n";
+        for (const auto &[name, value] : headers)
+        {
+            request += name + ": " + value + "\r\n";
+        }
+
+        if (method == "POST" && headers.count("Content-Length") == 0)
+        {
+            request += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+        }
+
+        request += "\r\n" + body;
+        return QByteArray::fromStdString(request);
+    }
+
+    auto make_rpc(int id, const std::string &method, const json &params = json::object()) -> json
+    {
+        return json{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}};
+    }
+
+    auto make_call(int id, const std::string &tool, const json &arguments = json::object()) -> json
+    {
+        return make_rpc(id, "tools/call", {{"name", tool}, {"arguments", arguments}});
+    }
+
+    /**
+     * @brief blocking HTTP/1.1 client; lives on the worker thread of run_client().
+     */
+    class test_client
+    {
+    public:
+        explicit test_client(uint16_t port)
+        {
+            m_socket.connectToHost(QHostAddress::LocalHost, port);
+            m_socket.waitForConnected(IO_TIMEOUT_MSEC);
+        }
+
+        [[nodiscard]] auto is_connected() const -> bool
+        {
+            return m_socket.state() == QAbstractSocket::ConnectedState;
+        }
+
+        auto send(const QByteArray &raw) -> void
+        {
+            m_socket.write(raw);
+            m_socket.waitForBytesWritten(IO_TIMEOUT_MSEC);
+        }
+
+        auto read(int timeout_msec = IO_TIMEOUT_MSEC) -> std::optional<http_response>
+        {
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (true)
+            {
+                if (auto response = take_response(); response.has_value())
+                {
+                    return response;
+                }
+
+                const auto remaining = timeout_msec - static_cast<int>(elapsed.elapsed());
+                if (remaining <= 0 || !m_socket.waitForReadyRead(remaining))
+                {
+                    m_buffer.append(m_socket.readAll());
+                    return take_response();
+                }
+
+                m_buffer.append(m_socket.readAll());
+            }
+        }
+
+        auto request(const QByteArray &raw) -> std::optional<http_response>
+        {
+            send(raw);
+            return read();
+        }
+
+        auto call(const json &message) -> json
+        {
+            const auto response = request(make_request(message.dump()));
+            return response.has_value() && !response->body.empty() ? response->as_json() : json();
+        }
+
+        /**
+         * @return true once the server closed the connection.
+         */
+        auto wait_closed(int timeout_msec = IO_TIMEOUT_MSEC) -> bool
+        {
+            if (m_socket.state() == QAbstractSocket::UnconnectedState)
+            {
+                return true;
+            }
+
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (elapsed.elapsed() < timeout_msec)
+            {
+                m_socket.waitForReadyRead(50);
+                m_socket.readAll();
+                if (m_socket.state() == QAbstractSocket::UnconnectedState)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+    private:
+        QTcpSocket m_socket;
+        QByteArray m_buffer;
+
+        auto take_response() -> std::optional<http_response>
+        {
+            const auto header_end = m_buffer.indexOf("\r\n\r\n");
+            if (header_end < 0)
+            {
+                return std::nullopt;
+            }
+
+            http_response response;
+            const auto lines = m_buffer.left(header_end).split('\n');
+            response.status = lines.value(0).split(' ').value(1).toInt();
+            for (int index = 1; index < lines.size(); ++index)
+            {
+                const auto line = lines[index].trimmed();
+                const auto colon = line.indexOf(':');
+                if (colon > 0)
+                {
+                    response.headers[line.left(colon).trimmed().toLower().toStdString()] =
+                        line.mid(colon + 1).trimmed().toStdString();
+                }
+            }
+
+            const auto length = std::stoi(response.headers.count("content-length") != 0
+                                              ? response.headers["content-length"]
+                                              : std::string("0"));
+            if (m_buffer.size() < header_end + 4 + length)
+            {
+                return std::nullopt;
+            }
+
+            response.body = m_buffer.mid(header_end + 4, length).toStdString();
+            m_buffer.remove(0, header_end + 4 + length);
+            return response;
+        }
+    };
+
+    auto text_of(const json &response) -> std::string
+    {
+        return response["result"]["content"][0]["text"].get<std::string>();
+    }
+
+    auto text_content(const std::string &text) -> json
+    {
+        return json::array({{{"type", "text"}, {"text", text}}});
+    }
+} // namespace
+
+class mcp_server_test : public ::testing::Test
+{
+protected:
+    mcp_server m_server;
+    uint16_t m_port = 0;
+
+    auto SetUp() -> void override
+    {
+        m_server.register_tool({"echo", "Returns its text argument.",
+            {{"type", "object"}, {"properties", {{"text", {{"type", "string"}}}}}},
+            [](const json &arguments) {
+                return text_content(arguments.value("text", std::string()));
+            }});
+
+        m_server.register_tool({"fail", "Always fails.", {{"type", "object"}},
+            [](const json &) -> json { throw mcp_tool_error("The tool failed."); }});
+
+        /**
+         * @brief answers after delay_ms, or fails then if fail is set.
+         */
+        m_server.register_tool({"later", "Answers later.", {{"type", "object"}}, nullptr,
+            [this](const json &arguments, const mcp_completion &complete) {
+                const auto delay = arguments.value("delay_ms", 100);
+                const bool fail = arguments.value("fail", false);
+                QTimer::singleShot(delay, &m_server, [complete, fail]() {
+                    complete([fail]() -> json {
+                        if (fail)
+                        {
+                            throw mcp_tool_error("The later tool failed.");
+                        }
+
+                        return text_content("done");
+                    });
+                });
+            }});
+
+        m_server.register_tool({"throws_early", "Throws before completing.", {{"type", "object"}},
+            nullptr, [](const json &arguments, const mcp_completion &) {
+                static_cast<void>(arguments.at("missing"));
+            }});
+
+        ASSERT_TRUE(m_server.start(0)) << m_server.error_string().toStdString();
+        m_port = m_server.port();
+    }
+};
+
+TEST_F(mcp_server_test, initialize_negotiates_the_protocol_version)
+{
+    const auto [known, unknown] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = client.call(make_rpc(1, "initialize", {{"protocolVersion", "2025-06-18"}}));
+        auto second = client.call(make_rpc(2, "initialize", {{"protocolVersion", "1999-01-01"}}));
+        return std::make_pair(first, second);
+    });
+
+    EXPECT_EQ(known["result"]["protocolVersion"], "2025-06-18");
+    EXPECT_EQ(unknown["result"]["protocolVersion"], "2025-11-25");
+    EXPECT_EQ(known["result"]["serverInfo"]["name"], "sokketter");
+    EXPECT_TRUE(known["result"]["capabilities"].contains("tools"));
+    EXPECT_FALSE(known["result"]["instructions"].get<std::string>().empty());
+}
+
+TEST_F(mcp_server_test, tools_list_reports_every_registered_tool)
+{
+    const auto response =
+        run_client([port = m_port]() { return test_client(port).call(make_rpc(1, "tools/list")); });
+
+    std::vector<std::string> names;
+    for (const auto &tool : response["result"]["tools"])
+    {
+        names.push_back(tool["name"]);
+        EXPECT_TRUE(tool.contains("inputSchema"));
+    }
+
+    EXPECT_EQ(names, (std::vector<std::string>{"echo", "fail", "later", "throws_early"}));
+}
+
+TEST_F(mcp_server_test, tool_call_returns_the_tool_content)
+{
+    const auto response = run_client([port = m_port]() {
+        return test_client(port).call(make_call(1, "echo", {{"text", "hello"}}));
+    });
+
+    EXPECT_EQ(response["id"], 1);
+    EXPECT_EQ(response["result"]["isError"], false);
+    EXPECT_EQ(text_of(response), "hello");
+}
+
+TEST_F(mcp_server_test, failing_tools_are_reported_as_tool_errors)
+{
+    const auto [failed, mistyped] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = client.call(make_call(1, "fail"));
+        auto second = client.call(make_call(2, "echo", {{"text", 42}}));
+        return std::make_pair(first, second);
+    });
+
+    EXPECT_EQ(failed["result"]["isError"], true);
+    EXPECT_EQ(text_of(failed), "The tool failed.");
+    EXPECT_EQ(mistyped["result"]["isError"], true);
+    EXPECT_EQ(text_of(mistyped).rfind("Invalid arguments: ", 0), 0U);
+}
+
+TEST_F(mcp_server_test, invalid_tool_calls_are_json_rpc_errors)
+{
+    const auto responses = run_client([port = m_port]() {
+        test_client client(port);
+        return std::vector<json>{client.call(make_call(1, "missing")),
+            client.call(make_rpc(2, "tools/call", {{"arguments", json::object()}})),
+            client.call(make_rpc(3, "tools/call", {{"name", "echo"}, {"arguments", 5}}))};
+    });
+
+    for (const auto &response : responses)
+    {
+        EXPECT_EQ(response["error"]["code"], -32602) << response.dump();
+    }
+}
+
+TEST_F(mcp_server_test, protocol_errors_use_json_rpc_codes)
+{
+    const auto [unknown_method, invalid, parse_error] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = client.call(make_rpc(1, "resources/list"));
+        auto second = client.call(json{{"id", 2}, {"method", "ping"}});
+        auto third = client.request(make_request("{not json"));
+        return std::make_tuple(first, second, third);
+    });
+
+    EXPECT_EQ(unknown_method["error"]["code"], -32601);
+    EXPECT_EQ(invalid["error"]["code"], -32600);
+    ASSERT_TRUE(parse_error.has_value());
+    EXPECT_EQ(parse_error->status, 400);
+    EXPECT_EQ(parse_error->as_json()["error"]["code"], -32700);
+}
+
+TEST_F(mcp_server_test, notifications_are_accepted_without_a_body)
+{
+    const auto response = run_client([port = m_port]() {
+        return test_client(port).request(
+            make_request(json{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}.dump()));
+    });
+
+    ASSERT_TRUE(response.has_value());
+    EXPECT_EQ(response->status, 202);
+    EXPECT_TRUE(response->body.empty());
+}
+
+TEST_F(mcp_server_test, batches_answer_each_request)
+{
+    const auto response = run_client([port = m_port]() {
+        const json batch = json::array(
+            {make_rpc(1, "ping"), json{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}},
+                make_call(2, "echo", {{"text", "batched"}})});
+        return test_client(port).call(batch);
+    });
+
+    ASSERT_TRUE(response.is_array());
+    ASSERT_EQ(response.size(), 2U);
+    EXPECT_EQ(response[0]["id"], 1);
+    EXPECT_EQ(text_of(response[1]), "batched");
+}
+
+TEST_F(mcp_server_test, foreign_origins_are_rejected)
+{
+    const auto statuses = run_client([port = m_port]() {
+        std::vector<int> result;
+        for (const auto *origin : {"https://evil.example", "null", "http://localhost.evil.example",
+                 "http://localhost:3000", "http://127.0.0.1", "http://[::1]:8080"})
+        {
+            test_client client(port);
+            const auto response =
+                client.request(make_request(make_rpc(1, "ping").dump(), {{"Origin", origin}}));
+            result.push_back(response.has_value() ? response->status : 0);
+        }
+
+        return result;
+    });
+
+    EXPECT_EQ(statuses, (std::vector<int>{403, 403, 403, 200, 200, 200}));
+}
+
+TEST_F(mcp_server_test, only_post_to_the_mcp_path_is_served)
+{
+    const auto [wrong_path, wrong_method] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = client.request(make_request(make_rpc(1, "ping").dump(), {}, "POST", "/other"));
+        auto second = client.request(make_request("", {}, "GET", "/mcp"));
+        return std::make_pair(first, second);
+    });
+
+    ASSERT_TRUE(wrong_path.has_value());
+    EXPECT_EQ(wrong_path->status, 404);
+    ASSERT_TRUE(wrong_method.has_value());
+    EXPECT_EQ(wrong_method->status, 405);
+    EXPECT_EQ(wrong_method->header("allow"), "POST");
+}
+
+TEST_F(mcp_server_test, oversized_and_chunked_requests_are_refused)
+{
+    const auto [oversized, chunked, malformed] = run_client([port = m_port]() {
+        test_client first(port);
+        auto too_large = first.request(make_request("", {{"Content-Length", "1048577"}}));
+
+        test_client second(port);
+        auto chunked_body = second.request(QByteArray("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                                                      "Transfer-Encoding: chunked\r\n\r\n"));
+
+        test_client third(port);
+        auto bad_length = third.request(make_request("{}", {{"Content-Length", "-1"}}));
+        return std::make_tuple(too_large, chunked_body, bad_length);
+    });
+
+    ASSERT_TRUE(oversized.has_value());
+    EXPECT_EQ(oversized->status, 413);
+    ASSERT_TRUE(chunked.has_value());
+    EXPECT_EQ(chunked->status, 411);
+    ASSERT_TRUE(malformed.has_value());
+    EXPECT_EQ(malformed->status, 400);
+}
+
+TEST_F(mcp_server_test, connections_are_kept_alive_unless_closed_by_the_client)
+{
+    const auto [kept, closed, is_closed] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = client.request(make_request(make_rpc(1, "ping").dump()));
+        auto second =
+            client.request(make_request(make_rpc(2, "ping").dump(), {{"Connection", "close"}}));
+        return std::make_tuple(first, second, client.wait_closed());
+    });
+
+    ASSERT_TRUE(kept.has_value());
+    EXPECT_EQ(kept->header("connection"), "keep-alive");
+    EXPECT_EQ(kept->header("keep-alive"), "timeout=30");
+    ASSERT_TRUE(closed.has_value());
+    EXPECT_EQ(closed->header("connection"), "close");
+    EXPECT_TRUE(is_closed);
+}
+
+TEST_F(mcp_server_test, pipelined_requests_are_answered_in_order)
+{
+    const auto ids = run_client([port = m_port]() {
+        test_client client(port);
+        QByteArray requests;
+        for (int id = 1; id <= 5; ++id)
+        {
+            requests += make_request(make_call(id, "echo", {{"text", std::to_string(id)}}).dump());
+        }
+
+        client.send(requests);
+
+        std::vector<int> result;
+        for (int index = 0; index < 5; ++index)
+        {
+            if (const auto response = client.read(); response.has_value())
+            {
+                result.push_back(response->as_json()["id"]);
+            }
+        }
+
+        return result;
+    });
+
+    EXPECT_EQ(ids, (std::vector<int>{1, 2, 3, 4, 5}));
+}
+
+TEST_F(mcp_server_test, asynchronous_tools_answer_on_completion)
+{
+    const auto [response, elapsed_msec] = run_client([port = m_port]() {
+        test_client client(port);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        auto result = client.call(make_call(1, "later", {{"delay_ms", 300}}));
+        return std::make_pair(result, elapsed.elapsed());
+    });
+
+    EXPECT_EQ(response["id"], 1);
+    EXPECT_EQ(response["result"]["isError"], false);
+    EXPECT_EQ(text_of(response), "done");
+    EXPECT_GE(elapsed_msec, 250);
+}
+
+TEST_F(mcp_server_test, requests_behind_an_asynchronous_call_wait_for_it)
+{
+    const auto ids = run_client([port = m_port]() {
+        test_client client(port);
+        client.send(make_request(make_call(1, "later", {{"delay_ms", 300}}).dump()) +
+                    make_request(make_rpc(2, "ping").dump()) +
+                    make_request(make_call(3, "echo", {{"text", "after"}}).dump()));
+
+        std::vector<int> result;
+        for (int index = 0; index < 3; ++index)
+        {
+            if (const auto response = client.read(); response.has_value())
+            {
+                result.push_back(response->as_json()["id"]);
+            }
+        }
+
+        return result;
+    });
+
+    EXPECT_EQ(ids, (std::vector<int>{1, 2, 3}));
+}
+
+TEST_F(mcp_server_test, asynchronous_tool_failures_are_tool_errors)
+{
+    const auto [late_failure, early_failure, still_served] = run_client([port = m_port]() {
+        test_client client(port);
+        auto first = client.call(make_call(1, "later", {{"delay_ms", 10}, {"fail", true}}));
+        auto second = client.call(make_call(2, "throws_early"));
+        auto third = client.call(make_rpc(3, "ping"));
+        return std::make_tuple(first, second, third);
+    });
+
+    EXPECT_EQ(late_failure["result"]["isError"], true);
+    EXPECT_EQ(text_of(late_failure), "The later tool failed.");
+    EXPECT_EQ(early_failure["result"]["isError"], true);
+    EXPECT_EQ(text_of(early_failure).rfind("Invalid arguments: ", 0), 0U);
+    EXPECT_EQ(still_served["id"], 3);
+}
+
+TEST_F(mcp_server_test, asynchronous_tools_cannot_be_batched)
+{
+    const auto response = run_client([port = m_port]() {
+        return test_client(port).call(json::array({make_call(1, "later"), make_rpc(2, "ping")}));
+    });
+
+    ASSERT_TRUE(response.is_array());
+    ASSERT_EQ(response.size(), 2U);
+    EXPECT_EQ(response[0]["error"]["code"], -32600);
+    EXPECT_EQ(response[1]["id"], 2);
+}
+
+TEST_F(mcp_server_test, connections_beyond_the_limit_are_refused)
+{
+    const auto [served, refused] = run_client([port = m_port]() {
+        std::vector<std::unique_ptr<test_client>> clients;
+        int served_count = 0;
+        for (int index = 0; index < 8; ++index)
+        {
+            clients.push_back(std::make_unique<test_client>(port));
+            if (clients.back()->call(make_rpc(index, "ping"))["id"] == index)
+            {
+                ++served_count;
+            }
+        }
+
+        test_client extra(port);
+        auto response = extra.read();
+        return std::make_pair(served_count, response);
+    });
+
+    EXPECT_EQ(served, 8);
+    ASSERT_TRUE(refused.has_value());
+    EXPECT_EQ(refused->status, 503);
+    EXPECT_EQ(refused->header("retry-after"), "1");
+}
+
+TEST_F(mcp_server_test, failed_restart_keeps_the_running_server)
+{
+    QTcpServer blocker;
+    ASSERT_TRUE(blocker.listen(QHostAddress::LocalHost, 0));
+
+    EXPECT_FALSE(m_server.start(blocker.serverPort()));
+    EXPECT_FALSE(m_server.error_string().isEmpty());
+    EXPECT_TRUE(m_server.is_running());
+    EXPECT_EQ(m_server.port(), m_port);
+
+    const auto response =
+        run_client([port = m_port]() { return test_client(port).call(make_rpc(1, "ping")); });
+    EXPECT_EQ(response["id"], 1);
+}
+
+TEST_F(mcp_server_test, restart_moves_the_server_to_the_new_port)
+{
+    const auto old_port = m_port;
+    ASSERT_TRUE(m_server.start(0));
+    const auto new_port = m_server.port();
+    ASSERT_NE(new_port, old_port);
+
+    const auto response =
+        run_client([new_port]() { return test_client(new_port).call(make_rpc(1, "ping")); });
+    EXPECT_EQ(response["id"], 1);
+
+    /**
+     * The old port was released: it can be bound again. (Probing it with a connection is slow on
+     * Windows, which retries refused connections for seconds.)
+     */
+    QTcpServer probe;
+    EXPECT_TRUE(probe.listen(QHostAddress::LocalHost, old_port));
+}
+
+TEST_F(mcp_server_test, stop_closes_open_connections)
+{
+    /**
+     * Stopped from the event loop while the client waits on its open connection.
+     */
+    QTimer::singleShot(300, &m_server, [this]() { m_server.stop(); });
+
+    const auto [served, closed] = run_client([port = m_port]() {
+        test_client client(port);
+        const bool is_served = client.call(make_rpc(1, "ping"))["id"] == 1;
+        return std::make_pair(is_served, client.wait_closed());
+    });
+
+    EXPECT_TRUE(served);
+    EXPECT_TRUE(closed);
+    EXPECT_FALSE(m_server.is_running());
+}
