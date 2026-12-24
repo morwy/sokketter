@@ -18,51 +18,6 @@
 #include <tuple>
 
 namespace {
-    /**
-     * @brief upper bound of the request line plus headers; anything larger is rejected.
-     */
-    constexpr qsizetype MAX_HEADER_SIZE = 64 * 1024;
-
-    /**
-     * @brief upper bound of a request body; tool calls are well below 1 KiB, this only guards
-     * memory.
-     */
-    constexpr qsizetype MAX_BODY_SIZE = 1024 * 1024;
-
-    /**
-     * @brief upper bound of simultaneously open connections; an MCP client needs one or two, the
-     * limit keeps a misbehaving local process from piling up connections and buffers.
-     */
-    constexpr size_t MAX_CONNECTIONS = 8;
-
-    /**
-     * @brief a connection without incoming data for this long is closed. Announced to clients via
-     * the Keep-Alive header, so that they do not reuse a connection the server is about to close.
-     */
-    constexpr std::chrono::seconds IDLE_TIMEOUT{30};
-
-    /**
-     * @brief upper bound of array and object nesting in a request. MCP messages need fewer than
-     * ten levels; copying and serializing JSON recurse once per level, so an unbounded depth
-     * would let a small request overflow the stack.
-     */
-    constexpr int MAX_JSON_DEPTH = 64;
-
-    /**
-     * @brief upper bound of requests in a JSON-RPC batch. A batch is served in one go on the GUI
-     * thread, and its responses are sent as one; MCP clients no longer send batches since the
-     * 2025-06-18 revision, so the limit only keeps a single request from freezing the window.
-     */
-    constexpr size_t MAX_BATCH_SIZE = 16;
-
-    /**
-     * @brief upper bound of response data a connection may have waiting to be sent. Beyond it no
-     * further request of the connection is served until the client has read some, so that a
-     * client pipelining requests without reading the responses cannot grow memory without bound.
-     * Well above a single response (a screenshot at native resolution is a few MiB at most).
-     */
-    constexpr qint64 MAX_PENDING_OUTPUT = 8 * 1024 * 1024;
-
     constexpr auto MCP_PATH = "/mcp";
 
     /**
@@ -122,11 +77,11 @@ namespace {
     }
 
     /**
-     * @brief whether arrays and objects in the JSON text nest deeper than MAX_JSON_DEPTH. Checked
+     * @brief whether arrays and objects in the JSON text nest deeper than max_depth. Checked
      * before parsing, as the parsed document could not even be copied safely. Brackets inside
      * strings are skipped; malformed text is left for the parser to reject.
      */
-    auto is_nested_too_deep(const QByteArray &text) -> bool
+    auto is_nested_too_deep(const QByteArray &text, int max_depth) -> bool
     {
         int depth = 0;
         bool is_in_string = false;
@@ -155,7 +110,7 @@ namespace {
             }
             else if (character == '[' || character == '{')
             {
-                if (++depth > MAX_JSON_DEPTH)
+                if (++depth > max_depth)
                 {
                     return true;
                 }
@@ -239,8 +194,9 @@ auto mcp_completion::is_abandoned() const -> bool
     return m_is_abandoned && m_is_abandoned();
 }
 
-mcp_server::mcp_server(QObject *parent)
+mcp_server::mcp_server(QObject *parent, const mcp_server_limits &limits)
     : QObject(parent)
+    , m_limits(limits)
 {}
 
 mcp_server::~mcp_server()
@@ -438,11 +394,11 @@ auto mcp_server::on_new_connection(QTcpServer *listener) -> void
          */
         socket->setParent(this);
 
-        if (m_connections.size() >= MAX_CONNECTIONS)
+        if (m_connections.size() >= m_limits.max_connections)
         {
             SPDLOG_LOGGER_WARN(APP_LOGGER,
                 "MCP server refused a connection, {} connections are already open.",
-                MAX_CONNECTIONS);
+                m_limits.max_connections);
 
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
             send_response(socket, 503, "Service Unavailable", "text/plain",
@@ -452,7 +408,7 @@ auto mcp_server::on_new_connection(QTcpServer *listener) -> void
 
         auto *idle_timer = new QTimer(socket);
         idle_timer->setSingleShot(true);
-        idle_timer->setInterval(IDLE_TIMEOUT);
+        idle_timer->setInterval(m_limits.idle_timeout);
         QObject::connect(idle_timer, &QTimer::timeout, socket, [socket]() {
             SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server closes an idle connection.");
 
@@ -507,7 +463,7 @@ auto mcp_server::on_ready_read(QTcpSocket *socket) -> void
          * served, stay buffered until their turn; a client that keeps sending meanwhile is cut
          * off instead of growing the buffer without bound.
          */
-        if (state.buffer.size() > MAX_HEADER_SIZE + MAX_BODY_SIZE)
+        if (state.buffer.size() > m_limits.max_header_size + m_limits.max_body_size)
         {
             SPDLOG_LOGGER_WARN(APP_LOGGER,
                 "MCP server closes a connection that kept sending while requests were pending.");
@@ -546,7 +502,7 @@ auto mcp_server::on_bytes_written(QTcpSocket *socket) -> void
         state.idle_timer->start();
     }
 
-    if (state.is_paused && socket->bytesToWrite() <= MAX_PENDING_OUTPUT)
+    if (state.is_paused && socket->bytesToWrite() <= m_limits.max_pending_output)
     {
         state.is_paused = false;
         schedule_processing(socket);
@@ -590,7 +546,7 @@ auto mcp_server::process_buffer(QTcpSocket *socket) -> void
         return;
     }
 
-    if (socket->bytesToWrite() > MAX_PENDING_OUTPUT)
+    if (socket->bytesToWrite() > m_limits.max_pending_output)
     {
         /**
          * Resumed by on_bytes_written() once the client has read enough.
@@ -665,7 +621,7 @@ auto mcp_server::take_request(QTcpSocket *socket, QByteArray &buffer) -> std::op
     const auto header_end = buffer.indexOf("\r\n\r\n");
     if (header_end < 0)
     {
-        if (buffer.size() > MAX_HEADER_SIZE)
+        if (buffer.size() > m_limits.max_header_size)
         {
             send_response(socket, 431, "Request Header Fields Too Large", "text/plain",
                 "Request headers are too large.", false);
@@ -719,7 +675,7 @@ auto mcp_server::take_request(QTcpSocket *socket, QByteArray &buffer) -> std::op
         return std::nullopt;
     }
 
-    if (content_length > MAX_BODY_SIZE)
+    if (content_length > m_limits.max_body_size)
     {
         send_response(
             socket, 413, "Content Too Large", "text/plain", "Request body is too large.", false);
@@ -824,10 +780,10 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         }
     }
 
-    if (is_nested_too_deep(request.body))
+    if (is_nested_too_deep(request.body, m_limits.max_json_depth))
     {
         const auto response = make_error(nullptr, jsonrpc_code::INVALID_REQUEST,
-            "JSON nesting exceeds " + std::to_string(MAX_JSON_DEPTH) + " levels.");
+            "JSON nesting exceeds " + std::to_string(m_limits.max_json_depth) + " levels.");
         send_response(
             socket, 400, "Bad Request", "application/json", to_body(response), keep_alive);
         return;
@@ -859,10 +815,11 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
         return;
     }
 
-    if (message.is_array() && message.size() > MAX_BATCH_SIZE)
+    if (message.is_array() && message.size() > m_limits.max_batch_size)
     {
         const auto response = make_error(nullptr, jsonrpc_code::INVALID_REQUEST,
-            "Batch must not hold more than " + std::to_string(MAX_BATCH_SIZE) + " requests.");
+            "Batch must not hold more than " + std::to_string(m_limits.max_batch_size) +
+                " requests.");
         send_response(
             socket, 400, "Bad Request", "application/json", to_body(response), keep_alive);
         return;
@@ -1326,7 +1283,7 @@ auto mcp_server::is_allowed_host(const QByteArray &host) -> bool
 
 auto mcp_server::send_response(QTcpSocket *socket, int status, const QByteArray &reason,
     const QByteArray &content_type, const QByteArray &body, bool keep_alive,
-    const std::map<QByteArray, QByteArray> &extra_headers) -> void
+    const std::map<QByteArray, QByteArray> &extra_headers) const -> void
 {
     QByteArray response;
     response.append("HTTP/1.1 ");
@@ -1349,7 +1306,9 @@ auto mcp_server::send_response(QTcpSocket *socket, int status, const QByteArray 
     if (keep_alive)
     {
         response.append("Connection: keep-alive\r\nKeep-Alive: timeout=");
-        response.append(QByteArray::number(static_cast<qlonglong>(IDLE_TIMEOUT.count())));
+        const auto seconds = std::max<qlonglong>(
+            1, std::chrono::ceil<std::chrono::seconds>(m_limits.idle_timeout).count());
+        response.append(QByteArray::number(seconds));
         response.append("\r\n");
     }
     else

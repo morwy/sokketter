@@ -10,6 +10,8 @@
 #include <QPointer>
 #include <QString>
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -96,6 +98,59 @@ struct mcp_tool
 };
 
 /**
+ * @brief resource limits of the MCP server. The defaults are those of the application; tests
+ * lower them to exercise the limits quickly.
+ */
+struct mcp_server_limits
+{
+    /**
+     * @brief upper bound of the request line plus headers; anything larger is rejected.
+     */
+    qsizetype max_header_size = 64 * 1024;
+
+    /**
+     * @brief upper bound of a request body; tool calls are well below 1 KiB, this only guards
+     * memory.
+     */
+    qsizetype max_body_size = 1024 * 1024;
+
+    /**
+     * @brief upper bound of simultaneously open connections; an MCP client needs one or two, the
+     * limit keeps a misbehaving local process from piling up connections and buffers.
+     */
+    size_t max_connections = 8;
+
+    /**
+     * @brief a connection without traffic for this long is closed. Announced to clients via
+     * the Keep-Alive header (in whole seconds, at least one), so that they do not reuse a
+     * connection the server is about to close.
+     */
+    std::chrono::milliseconds idle_timeout = std::chrono::seconds(30);
+
+    /**
+     * @brief upper bound of array and object nesting in a request. MCP messages need fewer than
+     * ten levels; copying and serializing JSON recurse once per level, so an unbounded depth
+     * would let a small request overflow the stack.
+     */
+    int max_json_depth = 64;
+
+    /**
+     * @brief upper bound of requests in a JSON-RPC batch. A batch is served in one go on the GUI
+     * thread, and its responses are sent as one; MCP clients no longer send batches since the
+     * 2025-06-18 revision, so the limit only keeps a single request from freezing the window.
+     */
+    size_t max_batch_size = 16;
+
+    /**
+     * @brief upper bound of response data a connection may have waiting to be sent. Beyond it no
+     * further request of the connection is served until the client has read some, so that a
+     * client pipelining requests without reading the responses cannot grow memory without bound.
+     * Well above a single response (a screenshot at native resolution is a few MiB at most).
+     */
+    qint64 max_pending_output = 8 * 1024 * 1024;
+};
+
+/**
  * @brief minimal Model Context Protocol server using the Streamable HTTP transport in its
  * plain-JSON-response form (no SSE streams), listening on the loopback interface only.
  *
@@ -107,7 +162,7 @@ class mcp_server : public QObject
     Q_OBJECT
 
 public:
-    explicit mcp_server(QObject *parent = nullptr);
+    explicit mcp_server(QObject *parent = nullptr, const mcp_server_limits &limits = {});
     ~mcp_server() override;
 
     mcp_server(const mcp_server &) = delete;
@@ -179,12 +234,13 @@ private:
 
         /**
          * @brief serving is paused until the client has read enough of the responses sent so
-         * far (see MAX_PENDING_OUTPUT).
+         * far (see mcp_server_limits::max_pending_output).
          */
         bool is_paused = false;
     };
 
     std::map<QTcpSocket *, connection> m_connections;
+    mcp_server_limits m_limits;
     std::vector<mcp_tool> m_tools;
     QString m_error;
 
@@ -309,9 +365,9 @@ private:
      * addresses in brackets.
      */
     static auto is_allowed_host(const QByteArray &host) -> bool;
-    static auto send_response(QTcpSocket *socket, int status, const QByteArray &reason,
+    auto send_response(QTcpSocket *socket, int status, const QByteArray &reason,
         const QByteArray &content_type, const QByteArray &body, bool keep_alive,
-        const std::map<QByteArray, QByteArray> &extra_headers = {}) -> void;
+        const std::map<QByteArray, QByteArray> &extra_headers = {}) const -> void;
 };
 
 #endif // MCP_SERVER_H
