@@ -193,13 +193,14 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     m_activity_notifier = new ui_activity_notifier(this);
+    m_device_operations->notifier = m_activity_notifier;
     m_mcp_server = new mcp_server(this);
     register_ui_tools(*m_mcp_server, this,
         ui_access{m_ui->stackedWidget, m_ui->power_strip_enumeration_status_label,
             [this]() {
                 return ui_activity{
                     m_enumeration_requested_generation != m_enumeration_completed_generation,
-                    m_pending_device_operations};
+                    m_device_operations->pending};
             },
             m_activity_notifier});
 
@@ -596,16 +597,14 @@ auto MainWindow::refresh_socket_states_async() -> void
         return;
     }
 
-    ++m_pending_device_operations;
-    notify_activity_changed();
+    auto operation = begin_device_operation();
 
     auto *watcher = new QFutureWatcher<std::vector<bool>>(this);
-    QObject::connect(
-        watcher, &QFutureWatcher<std::vector<bool>>::finished, this, [this, watcher, device]() {
+    QObject::connect(watcher, &QFutureWatcher<std::vector<bool>>::finished, this,
+        [this, watcher, device, operation]() {
             const std::vector<bool> states = watcher->result();
             watcher->deleteLater();
-            --m_pending_device_operations;
-            notify_activity_changed();
+            operation->end();
 
             if (m_device != device)
             {
@@ -648,12 +647,11 @@ auto MainWindow::refresh_socket_states_async() -> void
 auto MainWindow::run_device_task(std::function<bool()> work, std::function<void(bool)> on_done)
     -> void
 {
-    ++m_pending_device_operations;
-    notify_activity_changed();
+    auto operation = begin_device_operation();
 
     auto *watcher = new QFutureWatcher<bool>(this);
     QObject::connect(watcher, &QFutureWatcher<bool>::finished, this,
-        [this, watcher, on_done = std::move(on_done)]() {
+        [watcher, operation, on_done = std::move(on_done)]() {
             const bool result = watcher->result();
             watcher->deleteLater();
 
@@ -662,8 +660,7 @@ auto MainWindow::run_device_task(std::function<bool()> work, std::function<void(
              * one slot, so the count never drops to zero in between for an observer, which
              * checks only after the slot.
              */
-            --m_pending_device_operations;
-            notify_activity_changed();
+            operation->end();
             on_done(result);
         });
 
@@ -1511,8 +1508,7 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
      * @brief the reset as a whole counts as one device operation, so that the wait between
      * powering off and on again is not mistaken for idleness.
      */
-    ++m_pending_device_operations;
-    notify_activity_changed();
+    auto operation = begin_device_operation();
 
     auto device = m_device;
     QPointer<SocketListItem> guard(item);
@@ -1530,13 +1526,13 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
             socket.power(false);
             return socket.is_powered_on();
         },
-        [this, guard, device, socket_index, reset_msec](bool state) {
+        [this, guard, device, socket_index, reset_msec, operation](bool state) {
             if (guard != nullptr && m_device == device)
             {
                 guard->set_state(state);
             }
 
-            QTimer::singleShot(reset_msec, this, [this, guard, device, socket_index]() {
+            QTimer::singleShot(reset_msec, this, [this, guard, device, socket_index, operation]() {
                 run_device_task(
                     [device, socket_index]() -> bool {
                         const auto socket_opt = device->socket(socket_index);
@@ -1549,9 +1545,8 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
                         socket.power(true);
                         return socket.is_powered_on();
                     },
-                    [this, guard, device](bool restored_state) {
-                        --m_pending_device_operations;
-                        notify_activity_changed();
+                    [this, guard, device, operation](bool restored_state) {
+                        operation->end();
 
                         if (guard != nullptr && m_device == device)
                         {
@@ -1570,6 +1565,45 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
 auto MainWindow::onResetButtonToggled(SocketListItem *item, bool is_on) -> void
 {
     item->toggle_reset_button_state(is_on);
+}
+
+MainWindow::device_operation::device_operation(
+    const std::shared_ptr<device_operation_count> &count)
+    : m_count(count)
+{
+    ++count->pending;
+    if (count->notifier != nullptr)
+    {
+        emit count->notifier->changed();
+    }
+}
+
+MainWindow::device_operation::~device_operation()
+{
+    end();
+}
+
+auto MainWindow::device_operation::end() -> void
+{
+    if (m_is_ended)
+    {
+        return;
+    }
+
+    m_is_ended = true;
+    if (const auto count = m_count.lock())
+    {
+        --count->pending;
+        if (count->notifier != nullptr)
+        {
+            emit count->notifier->changed();
+        }
+    }
+}
+
+auto MainWindow::begin_device_operation() -> std::shared_ptr<device_operation>
+{
+    return std::make_shared<device_operation>(m_device_operations);
 }
 
 auto MainWindow::notify_activity_changed() -> void

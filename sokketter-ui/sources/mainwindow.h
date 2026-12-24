@@ -9,9 +9,11 @@
 
 #include <QListWidget>
 #include <QMainWindow>
+#include <QPointer>
 #include <QThreadPool>
 
 #include <functional>
+#include <memory>
 
 QT_BEGIN_NAMESPACE
 namespace Ui {
@@ -67,10 +69,49 @@ private:
     quint64 m_enumeration_completed_generation = 0;
 
     /**
-     * @brief number of background device operations (device tasks, socket state reads and
-     * timed socket resets including their waiting time) that have not completed yet.
+     * @brief background device operations (device tasks, socket state reads and timed socket
+     * resets including their waiting time) that have not completed yet, and whom to tell when
+     * their number changes. Changed only through device_operation. Shared so that operations still
+     * pending when the window is destroyed can tell it is gone instead of touching the window.
      */
-    int m_pending_device_operations = 0;
+    struct device_operation_count
+    {
+        int pending = 0;
+        QPointer<ui_activity_notifier> notifier;
+    };
+
+    std::shared_ptr<device_operation_count> m_device_operations =
+        std::make_shared<device_operation_count>();
+
+    /**
+     * @brief counts as one pending device operation from its creation until end() is called,
+     * or at the latest until it is destroyed. Shared by the callbacks of an operation, so that an
+     * operation whose callbacks are dropped without running (e.g. a watcher deleted before it
+     * reported back) cannot leave the application busy forever.
+     */
+    class device_operation
+    {
+    public:
+        explicit device_operation(const std::shared_ptr<device_operation_count> &count);
+        ~device_operation();
+
+        device_operation(const device_operation &) = delete;
+        auto operator=(const device_operation &) -> device_operation & = delete;
+
+        /**
+         * @brief ends the operation; later calls do nothing.
+         */
+        auto end() -> void;
+
+    private:
+        /**
+         * @brief expired once the window is destroyed, when nobody waits any more.
+         */
+        std::weak_ptr<device_operation_count> m_count;
+        bool m_is_ended = false;
+    };
+
+    auto begin_device_operation() -> std::shared_ptr<device_operation>;
 
     /**
      * @brief announces changes of the two above to the MCP tools that wait for the application
