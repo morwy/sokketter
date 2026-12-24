@@ -19,7 +19,9 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <chrono>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -47,7 +49,17 @@ namespace {
         QLineEdit *read_only_edit = nullptr;
 
         ui_activity activity;
+        ui_activity_notifier activity_changes;
         std::vector<std::string> events;
+
+        /**
+         * @brief changes the activity and announces it, as the application does.
+         */
+        auto set_activity(const ui_activity &changed) -> void
+        {
+            activity = changed;
+            emit activity_changes.changed();
+        }
 
         test_window()
         {
@@ -275,7 +287,8 @@ protected:
         m_window.show();
 
         register_ui_tools(m_server, &m_window,
-            ui_access{m_window.pages, m_window.status, [this]() { return m_window.activity; }});
+            ui_access{m_window.pages, m_window.status, [this]() { return m_window.activity; },
+                &m_window.activity_changes});
 
         /**
          * @brief test-only tools that change the UI in the middle of a batch.
@@ -552,6 +565,9 @@ TEST_F(mcp_ui_tools_test, set_text_types_submits_and_masks_passwords)
 
 TEST_F(mcp_ui_tools_test, wait_for_idle_waits_for_the_activity_to_end)
 {
+    /**
+     * The activity changes without being announced here: the fallback check notices it.
+     */
     m_window.activity = {true, 0};
     QTimer::singleShot(300, &m_window, [this]() { m_window.activity = {false, 0}; });
 
@@ -646,4 +662,61 @@ TEST_F(mcp_ui_tools_test, wait_for_idle_can_ignore_a_running_enumeration)
     EXPECT_TRUE(waited.as_json()["state"]["activity"]["enumerating"].get<bool>());
     EXPECT_EQ(waited.as_json()["state"]["activity"]["device_operations"], 0);
     EXPECT_TRUE(with_enumeration.is_error);
+}
+
+TEST_F(mcp_ui_tools_test, wait_for_idle_reacts_to_announced_changes_right_away)
+{
+    const auto [idle_elapsed, idle] = run_client([port = m_port]() {
+        test_client client(port);
+        QElapsedTimer timer;
+        timer.start();
+        auto result = call_tool(client, "wait_for_idle");
+        return std::make_pair(timer.elapsed(), result);
+    });
+
+    ASSERT_FALSE(idle.is_error) << idle.text;
+    EXPECT_LT(idle_elapsed, 100);
+
+    m_window.set_activity({false, 1});
+    QTimer::singleShot(200, &m_window, [this]() { m_window.set_activity({false, 0}); });
+
+    const auto [busy_elapsed, settled] = run_client([port = m_port]() {
+        test_client client(port);
+        QElapsedTimer timer;
+        timer.start();
+        auto result = call_tool(client, "wait_for_idle");
+        return std::make_pair(timer.elapsed(), result);
+    });
+
+    /**
+     * Well before the fallback check, which would only notice it after 500 ms.
+     */
+    ASSERT_FALSE(settled.is_error) << settled.text;
+    EXPECT_GE(busy_elapsed, 150);
+    EXPECT_LT(busy_elapsed, 400);
+}
+
+TEST_F(mcp_ui_tools_test, waits_stop_when_their_client_goes_away)
+{
+    m_window.set_activity({false, 1});
+
+    run_client([port = m_port]() {
+        test_client client(port);
+        client.send(make_request(make_call(1, "wait_for_idle", {{"timeout_ms", 30000}}).dump()));
+
+        /**
+         * Gone before any answer.
+         */
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    });
+
+    EXPECT_NE(m_window.findChild<QObject *>("mcp_wait_for_idle"), nullptr);
+
+    /**
+     * The next check after the disconnect ends the wait.
+     */
+    run_client([]() { std::this_thread::sleep_for(std::chrono::milliseconds(800)); });
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    EXPECT_EQ(m_window.findChild<QObject *>("mcp_wait_for_idle"), nullptr);
 }

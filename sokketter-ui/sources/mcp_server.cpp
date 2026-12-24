@@ -223,6 +223,22 @@ namespace {
     }
 } // namespace
 
+mcp_completion::mcp_completion(
+    std::function<void(const produce_function &)> deliver, std::function<bool()> is_abandoned)
+    : m_deliver(std::move(deliver))
+    , m_is_abandoned(std::move(is_abandoned))
+{}
+
+auto mcp_completion::operator()(const produce_function &produce) const -> void
+{
+    m_deliver(produce);
+}
+
+auto mcp_completion::is_abandoned() const -> bool
+{
+    return m_is_abandoned && m_is_abandoned();
+}
+
 mcp_server::mcp_server(QObject *parent)
     : QObject(parent)
 {}
@@ -877,16 +893,27 @@ auto mcp_server::handle_http_request(QTcpSocket *socket, const http_request &req
 
     const QPointer<mcp_server> self(this);
     const QPointer<QTcpSocket> guard(socket);
+
+    /**
+     * A connection the server closes after the answer (see stop()) still waits for it.
+     */
+    const auto is_abandoned = [self, guard]() {
+        return self == nullptr || guard == nullptr ||
+               guard->state() != QAbstractSocket::ConnectedState;
+    };
+
     for (size_t index = 0; index < count; ++index)
     {
-        dispatch_message(is_batch ? message.at(index) : message,
+        dispatch_message(
+            is_batch ? message.at(index) : message,
             [self, guard, pending, index](std::optional<nlohmann::json> response) {
                 pending->responses[index] = std::move(response);
                 if (--pending->remaining == 0 && self != nullptr && guard != nullptr)
                 {
                     self->finish_exchange(guard, *pending);
                 }
-            });
+            },
+            is_abandoned);
     }
 }
 
@@ -964,7 +991,8 @@ auto mcp_server::finish_exchange(QTcpSocket *socket, const exchange &done) -> vo
     }
 }
 
-auto mcp_server::dispatch_message(const nlohmann::json &message, const responder &respond) -> void
+auto mcp_server::dispatch_message(const nlohmann::json &message, const responder &respond,
+    const std::function<bool()> &is_abandoned) -> void
 {
     if (!message.is_object())
     {
@@ -1022,7 +1050,7 @@ auto mcp_server::dispatch_message(const nlohmann::json &message, const responder
 
     if (method == "tools/call")
     {
-        start_tool_call(id, params, respond);
+        start_tool_call(id, params, respond, is_abandoned);
         return;
     }
 
@@ -1133,8 +1161,8 @@ auto mcp_server::find_tool_call(const nlohmann::json &params) const
     return {&*tool_it, std::move(arguments)};
 }
 
-auto mcp_server::start_tool_call(
-    const nlohmann::json &id, const nlohmann::json &params, const responder &respond) -> void
+auto mcp_server::start_tool_call(const nlohmann::json &id, const nlohmann::json &params,
+    const responder &respond, const std::function<bool()> &is_abandoned) -> void
 {
     const mcp_tool *tool = nullptr;
     nlohmann::json arguments;
@@ -1154,18 +1182,20 @@ auto mcp_server::start_tool_call(
     SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server calls tool '{}'.", tool->name);
 
     auto is_completed = std::make_shared<bool>(false);
-    const mcp_completion complete = [respond, is_completed, id, name = tool->name](
-                                        const std::function<nlohmann::json()> &produce) {
-        if (*is_completed)
-        {
-            SPDLOG_LOGGER_ERROR(
-                APP_LOGGER, "MCP tool '{}' completed more than once, ignoring.", name);
-            return;
-        }
+    const mcp_completion complete(
+        [respond, is_completed, id, name = tool->name](
+            const mcp_completion::produce_function &produce) {
+            if (*is_completed)
+            {
+                SPDLOG_LOGGER_ERROR(
+                    APP_LOGGER, "MCP tool '{}' completed more than once, ignoring.", name);
+                return;
+            }
 
-        *is_completed = true;
-        respond(make_result(id, run_tool(name, produce)));
-    };
+            *is_completed = true;
+            respond(make_result(id, run_tool(name, produce)));
+        },
+        is_abandoned);
 
     /**
      * @brief one path for both kinds of tools: a synchronous one completes right away. Whatever

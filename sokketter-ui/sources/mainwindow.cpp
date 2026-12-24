@@ -192,13 +192,16 @@ MainWindow::MainWindow(QWidget *parent)
         repopulate_socket_list();
     });
 
+    m_activity_notifier = new ui_activity_notifier(this);
     m_mcp_server = new mcp_server(this);
     register_ui_tools(*m_mcp_server, this,
-        ui_access{m_ui->stackedWidget, m_ui->power_strip_enumeration_status_label, [this]() {
-                      return ui_activity{
-                          m_enumeration_requested_generation != m_enumeration_completed_generation,
-                          m_pending_device_operations};
-                  }});
+        ui_access{m_ui->stackedWidget, m_ui->power_strip_enumeration_status_label,
+            [this]() {
+                return ui_activity{
+                    m_enumeration_requested_generation != m_enumeration_completed_generation,
+                    m_pending_device_operations};
+            },
+            m_activity_notifier});
 
     initialize_settings_page();
     initialize_about_page();
@@ -413,6 +416,7 @@ auto MainWindow::onNewStatusReceived(sokketter::enumeration_status status, quint
         && generation == m_enumeration_requested_generation)
     {
         m_enumeration_completed_generation = generation;
+        notify_activity_changed();
     }
 
     SPDLOG_LOGGER_INFO(
@@ -477,6 +481,8 @@ auto MainWindow::repopulate_device_list() -> void
          */
         m_enumeration_completed_generation = generation;
     }
+
+    notify_activity_changed();
 
     sokketter::devices(filter,
         std::bind(&MainWindow::new_devices_received, this, std::placeholders::_1),
@@ -591,6 +597,7 @@ auto MainWindow::refresh_socket_states_async() -> void
     }
 
     ++m_pending_device_operations;
+    notify_activity_changed();
 
     auto *watcher = new QFutureWatcher<std::vector<bool>>(this);
     QObject::connect(
@@ -598,6 +605,7 @@ auto MainWindow::refresh_socket_states_async() -> void
             const std::vector<bool> states = watcher->result();
             watcher->deleteLater();
             --m_pending_device_operations;
+            notify_activity_changed();
 
             if (m_device != device)
             {
@@ -641,6 +649,7 @@ auto MainWindow::run_device_task(std::function<bool()> work, std::function<void(
     -> void
 {
     ++m_pending_device_operations;
+    notify_activity_changed();
 
     auto *watcher = new QFutureWatcher<bool>(this);
     QObject::connect(watcher, &QFutureWatcher<bool>::finished, this,
@@ -650,9 +659,11 @@ auto MainWindow::run_device_task(std::function<bool()> work, std::function<void(
 
             /**
              * Released before on_done, which may chain further operations; both run in this
-             * one slot, so the count never drops to zero in between for an observer.
+             * one slot, so the count never drops to zero in between for an observer, which
+             * checks only after the slot.
              */
             --m_pending_device_operations;
+            notify_activity_changed();
             on_done(result);
         });
 
@@ -1501,6 +1512,7 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
      * powering off and on again is not mistaken for idleness.
      */
     ++m_pending_device_operations;
+    notify_activity_changed();
 
     auto device = m_device;
     QPointer<SocketListItem> guard(item);
@@ -1539,6 +1551,7 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
                     },
                     [this, guard, device](bool restored_state) {
                         --m_pending_device_operations;
+                        notify_activity_changed();
 
                         if (guard != nullptr && m_device == device)
                         {
@@ -1557,6 +1570,14 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
 auto MainWindow::onResetButtonToggled(SocketListItem *item, bool is_on) -> void
 {
     item->toggle_reset_button_state(is_on);
+}
+
+auto MainWindow::notify_activity_changed() -> void
+{
+    if (m_activity_notifier != nullptr)
+    {
+        emit m_activity_notifier->changed();
+    }
 }
 
 auto MainWindow::new_devices_received(

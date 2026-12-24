@@ -38,7 +38,26 @@ public:
  * @brief delivers the result of an asynchronous tool call: invoke it exactly once with a function
  * that produces the content array, or throws mcp_tool_error to report a tool failure.
  */
-using mcp_completion = std::function<void(std::function<nlohmann::json()> produce)>;
+class mcp_completion
+{
+public:
+    using produce_function = std::function<nlohmann::json()>;
+
+    mcp_completion(
+        std::function<void(const produce_function &)> deliver, std::function<bool()> is_abandoned);
+
+    auto operator()(const produce_function &produce) const -> void;
+
+    /**
+     * @brief whether nobody waits for the answer anymore (the client disconnected): a tool that
+     * waits for something may stop, completing is then optional.
+     */
+    [[nodiscard]] auto is_abandoned() const -> bool;
+
+private:
+    std::function<void(const produce_function &)> m_deliver;
+    std::function<bool()> m_is_abandoned;
+};
 
 /**
  * @brief a single tool exposed over MCP.
@@ -223,7 +242,12 @@ private:
      */
     auto finish_exchange(QTcpSocket *socket, const exchange &done) -> void;
 
-    auto dispatch_message(const nlohmann::json &message, const responder &respond) -> void;
+    /**
+     * @param is_abandoned whether the client no longer waits for the answer (see
+     * mcp_completion::is_abandoned()).
+     */
+    auto dispatch_message(const nlohmann::json &message, const responder &respond,
+        const std::function<bool()> &is_abandoned) -> void;
     [[nodiscard]] auto handle_method(const nlohmann::json &id, const std::string &method,
         const nlohmann::json &params) const -> nlohmann::json;
     [[nodiscard]] auto handle_initialize(const nlohmann::json &params) const -> nlohmann::json;
@@ -233,8 +257,8 @@ private:
      * @brief runs a tool call, synchronous and asynchronous tools alike; the answer is given
      * once the tool completes.
      */
-    auto start_tool_call(
-        const nlohmann::json &id, const nlohmann::json &params, const responder &respond) -> void;
+    auto start_tool_call(const nlohmann::json &id, const nlohmann::json &params,
+        const responder &respond, const std::function<bool()> &is_abandoned) -> void;
 
     /**
      * @brief validates the parameters of a tools/call request.

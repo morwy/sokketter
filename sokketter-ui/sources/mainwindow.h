@@ -20,6 +20,7 @@ namespace Ui {
 QT_END_NAMESPACE
 
 class mcp_server;
+class ui_activity_notifier;
 
 class MainWindow : public QMainWindow
 {
@@ -72,9 +73,21 @@ private:
     int m_pending_device_operations = 0;
 
     /**
+     * @brief announces changes of the two above to the MCP tools that wait for the application
+     * to settle (see notify_activity_changed()).
+     */
+    ui_activity_notifier *m_activity_notifier = nullptr;
+
+    /**
      * @brief MCP server for AI-driven UI testing; runs only while enabled in the settings.
      */
     mcp_server *m_mcp_server = nullptr;
+
+    /**
+     * @brief to be called whenever the enumeration generations or the pending device operations
+     * change.
+     */
+    auto notify_activity_changed() -> void;
 
     auto new_devices_received(std::vector<std::shared_ptr<sokketter::power_strip>> power_strips)
         -> void;

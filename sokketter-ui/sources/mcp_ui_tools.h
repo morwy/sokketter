@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <QObject>
+
 #include <functional>
 
 class QLabel;
@@ -33,6 +35,24 @@ struct ui_activity
 };
 
 /**
+ * @brief announces changes of the application's background activity (see ui_activity), so that
+ * waiting tools react right away instead of polling.
+ */
+class ui_activity_notifier : public QObject
+{
+    Q_OBJECT
+
+public:
+    using QObject::QObject;
+
+signals:
+    /**
+     * @brief the activity may have changed; emitted on the GUI thread.
+     */
+    void changed();
+};
+
+/**
  * @brief parts of the main window the tools read directly. Handed over as pointers rather than
  * looked up by object name, so that renaming them in the .ui file breaks the build instead of
  * silently emptying the tool results.
@@ -54,6 +74,11 @@ struct ui_access
      * thread.
      */
     std::function<ui_activity()> activity;
+
+    /**
+     * @brief announces changes of activity(); optional, without it waiting tools only poll.
+     */
+    ui_activity_notifier *activity_changes = nullptr;
 };
 
 /**
