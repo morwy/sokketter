@@ -6,12 +6,14 @@
 #include <QHostAddress>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTimer>
 #include <QUrl>
 
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 
 namespace {
     /**
@@ -20,9 +22,22 @@ namespace {
     constexpr qsizetype MAX_HEADER_SIZE = 64 * 1024;
 
     /**
-     * @brief upper bound of a request body; tool calls are tiny, this only guards memory.
+     * @brief upper bound of a request body; tool calls are well below 1 KiB, this only guards
+     * memory.
      */
-    constexpr qsizetype MAX_BODY_SIZE = 4 * 1024 * 1024;
+    constexpr qsizetype MAX_BODY_SIZE = 1024 * 1024;
+
+    /**
+     * @brief upper bound of simultaneously open connections; an MCP client needs one or two, the
+     * limit keeps a misbehaving local process from piling up connections and buffers.
+     */
+    constexpr size_t MAX_CONNECTIONS = 8;
+
+    /**
+     * @brief a connection without incoming data for this long is closed. Announced to clients via
+     * the Keep-Alive header, so that they do not reuse a connection the server is about to close.
+     */
+    constexpr std::chrono::seconds IDLE_TIMEOUT{30};
 
     constexpr auto MCP_PATH = "/mcp";
 
@@ -137,18 +152,18 @@ auto mcp_server::stop() -> void
 
     /**
      * Copy the sockets first: closing a socket may emit disconnected() synchronously, which
-     * erases it from the buffer map. A graceful close is used instead of abort() so that a
+     * erases it from the connection map. A graceful close is used instead of abort() so that a
      * response still in the write buffer (e.g. to the very request that switched the server off)
-     * is delivered; requests arriving afterwards are ignored as the socket left the map.
+     * is delivered; requests arriving afterwards are ignored as the socket left the connection map.
      */
     std::vector<QTcpSocket *> sockets;
-    sockets.reserve(m_buffers.size());
-    for (const auto &[socket, buffer] : m_buffers)
+    sockets.reserve(m_connections.size());
+    for (const auto &[socket, state] : m_connections)
     {
         sockets.push_back(socket);
     }
 
-    m_buffers.clear();
+    m_connections.clear();
 
     for (auto *socket : sockets)
     {
@@ -191,12 +206,34 @@ auto mcp_server::on_new_connection() -> void
          * connection alive until its pending response is delivered.
          */
         socket->setParent(this);
-        m_buffers[socket] = {};
+
+        if (m_connections.size() >= MAX_CONNECTIONS)
+        {
+            SPDLOG_LOGGER_WARN(APP_LOGGER,
+                "MCP server refused a connection, {} connections are already open.",
+                MAX_CONNECTIONS);
+
+            QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            send_response(socket, 503, "Service Unavailable", "text/plain",
+                "Too many open connections.", false, {{"Retry-After", "1"}});
+            continue;
+        }
+
+        auto *idle_timer = new QTimer(socket);
+        idle_timer->setSingleShot(true);
+        idle_timer->setInterval(IDLE_TIMEOUT);
+        QObject::connect(idle_timer, &QTimer::timeout, socket, [socket]() {
+            SPDLOG_LOGGER_DEBUG(APP_LOGGER, "MCP server closes an idle connection.");
+            socket->disconnectFromHost();
+        });
+        idle_timer->start();
+
+        m_connections[socket] = connection{{}, idle_timer};
 
         QObject::connect(
             socket, &QTcpSocket::readyRead, this, [this, socket]() { on_ready_read(socket); });
         QObject::connect(socket, &QTcpSocket::disconnected, this, [this, socket]() {
-            m_buffers.erase(socket);
+            m_connections.erase(socket);
             socket->deleteLater();
         });
     }
@@ -204,13 +241,14 @@ auto mcp_server::on_new_connection() -> void
 
 auto mcp_server::on_ready_read(QTcpSocket *socket) -> void
 {
-    auto buffer_it = m_buffers.find(socket);
-    if (buffer_it == m_buffers.end())
+    auto connection_it = m_connections.find(socket);
+    if (connection_it == m_connections.end())
     {
         return;
     }
 
-    buffer_it->second.append(socket->readAll());
+    connection_it->second.idle_timer->start();
+    connection_it->second.buffer.append(socket->readAll());
 
     /**
      * @brief serve every complete (possibly pipelined) request in the buffer. A handler may close
@@ -218,13 +256,14 @@ auto mcp_server::on_ready_read(QTcpSocket *socket) -> void
      */
     while (true)
     {
-        buffer_it = m_buffers.find(socket);
-        if (buffer_it == m_buffers.end() || socket->state() != QAbstractSocket::ConnectedState)
+        connection_it = m_connections.find(socket);
+        if (connection_it == m_connections.end() ||
+            socket->state() != QAbstractSocket::ConnectedState)
         {
             return;
         }
 
-        auto request = take_request(socket, buffer_it->second);
+        auto request = take_request(socket, connection_it->second.buffer);
         if (!request.has_value())
         {
             return;
@@ -611,7 +650,16 @@ auto mcp_server::send_response(QTcpSocket *socket, int status, const QByteArray 
     response.append(QByteArray::number(body.size()));
     response.append("\r\n");
 
-    response.append(keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
+    if (keep_alive)
+    {
+        response.append("Connection: keep-alive\r\nKeep-Alive: timeout=");
+        response.append(QByteArray::number(static_cast<qlonglong>(IDLE_TIMEOUT.count())));
+        response.append("\r\n");
+    }
+    else
+    {
+        response.append("Connection: close\r\n");
+    }
 
     for (const auto &[name, value] : extra_headers)
     {

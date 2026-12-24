@@ -20,6 +20,7 @@
 
 class QTcpServer;
 class QTcpSocket;
+class QTimer;
 
 /**
  * @brief error raised by a tool handler to report a tool-level failure (e.g. a widget was not
@@ -96,7 +97,24 @@ private:
     };
 
     QTcpServer *m_server = nullptr;
-    std::map<QTcpSocket *, QByteArray> m_buffers;
+
+    /**
+     * @brief state of an accepted connection.
+     */
+    struct connection
+    {
+        /**
+         * @brief received bytes not yet consumed by a complete request.
+         */
+        QByteArray buffer;
+
+        /**
+         * @brief closes the connection after a period without incoming data; owned by the socket.
+         */
+        QTimer *idle_timer = nullptr;
+    };
+
+    std::map<QTcpSocket *, connection> m_connections;
     std::vector<mcp_tool> m_tools;
     QString m_error;
 
