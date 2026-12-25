@@ -199,7 +199,7 @@ namespace sokketter {
     public:
         socket(const socket_configuration &configuration);
         socket(const size_t index, std::function<bool(size_t, bool)> power_cb,
-            std::function<bool(size_t)> status_cb);
+            std::function<std::optional<bool>(size_t)> status_cb);
 
         /**
          * @brief gets current configuration of the socket.
@@ -222,19 +222,29 @@ namespace sokketter {
 
         /**
          * @brief toggles the socket state.
-         * @return true in case of success, false in case of any failure.
+         * @return true in case of success, false in case of any failure, including a failure to
+         * read the current state.
          */
         auto toggle() const noexcept -> bool;
 
         /**
          * @brief gets current socket state.
-         * @return true if powered on, false if powered off.
+         * @return true if powered on, false if powered off or if the state could not be read.
+         * @attention use power_state() to tell a socket that is off from a failed read.
          */
         [[nodiscard]] auto is_powered_on() const noexcept -> bool;
 
         /**
+         * @brief reads current socket state.
+         * @return true if powered on, false if powered off, std::nullopt if the state could not be
+         * read (e.g. the device is disconnected, cannot be opened or rejects the credentials).
+         */
+        [[nodiscard]] auto power_state() const noexcept -> std::optional<bool>;
+
+        /**
          * @brief creates string based on socket status and its parameters.
-         * @return string in format "SOCKET_NAME, status: STATUS".
+         * @return string in format "SOCKET_NAME, status: STATUS", where STATUS is "on", "off" or
+         * "unknown" if the state could not be read.
          */
         [[nodiscard]] auto to_string() const noexcept -> std::string;
 
@@ -243,7 +253,7 @@ namespace sokketter {
 
         size_t m_index = 0;
         std::function<bool(size_t, bool)> m_power_cb = nullptr;
-        std::function<bool(size_t)> m_status_cb = nullptr;
+        std::function<std::optional<bool>(size_t)> m_status_cb = nullptr;
     };
 
     /**

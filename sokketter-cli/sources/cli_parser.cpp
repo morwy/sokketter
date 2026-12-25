@@ -751,8 +751,19 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             switch (action)
             {
             case power_action::status: {
-                std::cout << "  Socket " << display_index << ": " << socket.to_string()
-                          << std::endl;
+                /**
+                 * @attention a failed read must not be reported as "off": the socket may be on.
+                 */
+                const auto state = socket.power_state();
+                if (!state.has_value())
+                {
+                    std::cerr << "  Socket " << display_index << ": failed to read the status."
+                              << std::endl;
+                    return false;
+                }
+
+                std::cout << "  Socket " << display_index << ": " << socket.configuration().name
+                          << ", status: " << (state.value() ? "on" : "off") << std::endl;
                 return true;
             }
 

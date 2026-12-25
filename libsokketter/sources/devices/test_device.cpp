@@ -137,10 +137,21 @@ auto test_device::power_socket(size_t index, bool is_toggled) -> bool
     return true;
 }
 
-auto test_device::socket_status(size_t index) -> bool
+auto test_device::socket_status(size_t index) -> std::optional<bool>
 {
     SPDLOG_LOGGER_DEBUG(
         SOKKETTER_LOGGER, "{}: checking socket {} status.", this->to_string(), index);
+
+    /**
+     * @attention with the opt-in fake authentication the device behaves like a LAN strip, which
+     * logs in for every status query: without the matching stored password the read fails.
+     */
+    if (m_authentication_password && !try_authenticate())
+    {
+        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+            "{}: no valid password provided for reading socket states.", this->to_string());
+        return std::nullopt;
+    }
 
     const std::lock_guard<std::mutex> states_lock(gs_socket_states_mutex);
 

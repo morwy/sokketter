@@ -7,6 +7,7 @@
 #include <libsokketter.h>
 
 #include <mutex>
+#include <optional>
 
 class energenie_eg_base : public power_strip_base
 {
@@ -24,7 +25,7 @@ protected:
     size_t m_socket_number = 0;
 
     virtual auto power_socket(size_t index, bool is_toggled) -> bool;
-    virtual auto socket_status(size_t index) -> bool;
+    virtual auto socket_status(size_t index) -> std::optional<bool>;
 };
 
 #endif // ENERGENIE_EG_BASE_H
