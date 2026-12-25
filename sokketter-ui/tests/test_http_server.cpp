@@ -113,6 +113,35 @@ TEST_F(http_server_test, connections_are_kept_unless_a_response_closes_them)
     EXPECT_TRUE(is_closed);
 }
 
+TEST_F(http_server_test, oversized_headers_are_refused_also_when_complete)
+{
+    /**
+     * The whole request, end of the headers included, arrives in one write: the limit must hold
+     * without waiting for more data.
+     */
+    const auto padded_get = [](qsizetype padding) {
+        return QByteArray("GET /now HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Padding: ") +
+               QByteArray(padding, 'x') + QByteArray("\r\n\r\n");
+    };
+
+    const auto [oversized, is_closed, fitting] =
+        mcp_test::run_client([port = m_port, padded_get]() {
+            mcp_test::test_client client(port);
+            auto refused = client.request(padded_get(http_server_limits{}.max_header_size + 1));
+            const auto closed = client.wait_closed();
+            auto accepted = mcp_test::test_client(port).request(
+                padded_get(http_server_limits{}.max_header_size - 1024));
+            return std::make_tuple(refused, closed, accepted);
+        });
+
+    ASSERT_TRUE(oversized.has_value());
+    EXPECT_EQ(oversized->status, 431);
+    EXPECT_TRUE(is_closed);
+    ASSERT_TRUE(fitting.has_value());
+    EXPECT_EQ(fitting->status, 200);
+    EXPECT_EQ(m_handled, (std::vector<std::string>{"/now"}));
+}
+
 TEST_F(http_server_test, failing_handlers_cost_only_their_connection)
 {
     const auto [failed, next] = mcp_test::run_client([port = m_port]() {

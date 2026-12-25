@@ -435,17 +435,23 @@ auto http_server::fail_connection(QTcpSocket *socket) -> void
 auto http_server::take_request(QTcpSocket *socket, QByteArray &buffer)
     -> std::optional<http_request>
 {
+    /**
+     * @brief the limit holds whether or not the end of the headers has arrived yet: a request
+     * read in one go would otherwise have headers of any size parsed.
+     */
     const auto header_end = buffer.indexOf("\r\n\r\n");
+    const auto header_size = header_end < 0 ? buffer.size() : header_end;
+    if (header_size > m_limits.max_header_size)
+    {
+        send_response(socket,
+            plain_response(
+                431, "Request Header Fields Too Large", "Request headers are too large."),
+            false);
+        return std::nullopt;
+    }
+
     if (header_end < 0)
     {
-        if (buffer.size() > m_limits.max_header_size)
-        {
-            send_response(socket,
-                plain_response(
-                    431, "Request Header Fields Too Large", "Request headers are too large."),
-                false);
-        }
-
         return std::nullopt;
     }
 
