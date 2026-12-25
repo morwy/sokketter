@@ -11,6 +11,7 @@ build.log
 *.AppImage
 *.deb
 results/
+code-reviews/
 
 # Testing temp files.
 Testing/
