@@ -728,6 +728,39 @@ TEST_F(mcp_ui_tools_test, busy_socket_rows_are_not_clicked)
     EXPECT_EQ(m_window.events, (std::vector<std::string>{"toggled 0"}));
 }
 
+TEST_F(mcp_ui_tools_test, unreadable_socket_states_are_reported_unknown_not_off)
+{
+    m_window.pages->setCurrentWidget(m_window.socket_page);
+
+    const auto socket_row = [this](int row) {
+        return qobject_cast<SocketListItem *>(
+            m_window.sockets->itemWidget(m_window.sockets->item(row)));
+    };
+
+    /**
+     * A socket shown as on whose next read fails must not fall back to off: it may still be on.
+     */
+    socket_row(0)->set_state(true);
+    socket_row(0)->set_state(std::nullopt);
+    socket_row(1)->set_state(false);
+
+    EXPECT_FALSE(socket_row(0)->state().has_value());
+    EXPECT_EQ(socket_row(0)->findChild<QWidget *>("status_label")->toolTip(), "unknown");
+    EXPECT_EQ(socket_row(1)->findChild<QWidget *>("status_label")->toolTip(), "powered off");
+
+    const auto state = run_client([port = m_port]() {
+        test_client client(port);
+        return call_tool(client, "get_ui_state");
+    });
+
+    ASSERT_FALSE(state.is_error) << state.text;
+    const auto parsed = state.as_json();
+    const auto &rows = parsed["visible_lists"]["socket_list"]["rows"];
+    ASSERT_EQ(rows.size(), 2U) << parsed.dump();
+    EXPECT_TRUE(rows[0]["powered_on"].is_null()) << rows[0].dump();
+    EXPECT_EQ(rows[1]["powered_on"], false) << rows[1].dump();
+}
+
 TEST_F(mcp_ui_tools_test, set_text_types_submits_and_masks_passwords)
 {
     const auto results = run_client([port = m_port]() {

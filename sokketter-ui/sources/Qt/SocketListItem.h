@@ -30,10 +30,16 @@ public:
     auto socket_configuration() const -> const sokketter::socket_configuration &;
     auto socket_index() const -> const size_t &;
 
-    auto set_state(const bool is_on) const -> void;
+    /**
+     * @brief renders the power state of the socket.
+     * @param is_on true if powered on, false if powered off, std::nullopt if the state could not be
+     * read: the socket is then shown as unknown, never as off, since it may be powered.
+     */
+    auto set_state(const std::optional<bool> &is_on) const -> void;
 
     /**
-     * @brief last power state rendered by set_state; empty until the state was first read.
+     * @brief last power state rendered by set_state; empty until the state was first read and
+     * after a failed read.
      */
     auto state() const -> std::optional<bool>;
 

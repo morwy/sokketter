@@ -432,8 +432,8 @@ namespace mcp_ui {
             description["enabled"] = description["enabled"].get<bool>() && socket->isEnabled();
 
             /**
-             * @brief null until the background state read finished; a socket that is being toggled
-             * is reported disabled.
+             * @brief null until the background state read finished and when the state could not
+             * be read; a socket that is being toggled is reported disabled.
              */
             const auto state = socket->state();
             description["powered_on"] = state.has_value() ? json(state.value()) : json(nullptr);

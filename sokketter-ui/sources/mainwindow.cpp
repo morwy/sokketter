@@ -658,10 +658,16 @@ auto MainWindow::refresh_socket_states_async() -> void
 
     auto operation = m_activity->begin_device_operation();
 
-    auto *watcher = new QFutureWatcher<std::vector<bool>>(this);
-    QObject::connect(watcher, &QFutureWatcher<std::vector<bool>>::finished, this,
+    /**
+     * @brief an empty state marks a socket whose state could not be read (e.g. no stored
+     * credentials or the device cannot be opened); it is shown as unknown, not as off.
+     */
+    using socket_states = std::vector<std::optional<bool>>;
+
+    auto *watcher = new QFutureWatcher<socket_states>(this);
+    QObject::connect(watcher, &QFutureWatcher<socket_states>::finished, this,
         [this, watcher, device, operation]() {
-            const std::vector<bool> states = watcher->result();
+            const socket_states states = watcher->result();
             watcher->deleteLater();
             operation->end();
 
@@ -692,12 +698,12 @@ auto MainWindow::refresh_socket_states_async() -> void
         });
 
     watcher->setFuture(QtConcurrent::run(&m_device_pool, [device]() {
-        std::vector<bool> states;
+        socket_states states;
         const auto &sockets = device->sockets();
         states.reserve(sockets.size());
         for (const auto &socket : sockets)
         {
-            states.push_back(socket.is_powered_on());
+            states.push_back(socket.power_state());
         }
         return states;
     }));
@@ -1494,7 +1500,7 @@ auto MainWindow::onSocketClicked(QListWidgetItem *item) -> void
      * timeout. toggle() is used only while the state was not read yet.
      */
     const std::optional<bool> shown_state = socket_item->state();
-    auto new_state = std::make_shared<bool>(false);
+    auto new_state = std::make_shared<std::optional<bool>>(std::nullopt);
 
     run_device_task(
         [device, index, shown_state, new_state]() -> bool {
@@ -1514,7 +1520,11 @@ auto MainWindow::onSocketClicked(QListWidgetItem *item) -> void
                 return false;
             }
 
-            *new_state = socket.is_powered_on();
+            /**
+             * @brief the state read back after a switch can fail too; it is then shown as
+             * unknown instead of off.
+             */
+            *new_state = socket.power_state();
             return true;
         },
         [this, guard, device, index, new_state](bool is_switched) {
@@ -1568,7 +1578,8 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
      * @brief powers the socket on or off; on success stores the state read back, on failure keeps
      * the shown state, as the device was not switched.
      */
-    auto power_socket = [device, socket_index](bool on, std::shared_ptr<bool> state) {
+    auto power_socket = [device, socket_index](
+                            bool on, std::shared_ptr<std::optional<bool>> state) {
         return [device, socket_index, on, state]() -> bool {
             const auto socket_opt = device->socket(socket_index);
             if (!socket_opt.has_value())
@@ -1584,12 +1595,12 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
                 return false;
             }
 
-            *state = socket.is_powered_on();
+            *state = socket.power_state();
             return true;
         };
     };
 
-    auto off_state = std::make_shared<bool>(false);
+    auto off_state = std::make_shared<std::optional<bool>>(std::nullopt);
     run_device_task(power_socket(false, off_state),
         [this, guard, device, socket_index, reset_msec, operation, power_socket, off_state](
             bool is_switched) {
@@ -1620,7 +1631,7 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
 
             QTimer::singleShot(
                 reset_msec, this, [this, guard, device, socket_index, operation, power_socket]() {
-                    auto on_state = std::make_shared<bool>(false);
+                    auto on_state = std::make_shared<std::optional<bool>>(std::nullopt);
                     run_device_task(power_socket(true, on_state),
                         [this, guard, device, socket_index, operation, on_state](bool is_restored) {
                             operation->end();
