@@ -27,13 +27,16 @@
 #include <QEvent>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QMessageBox>
 #include <QPointer>
+#include <QScreen>
 #include <QScrollBar>
+#include <QStyle>
 #include <QTimer>
 #include <QUrl>
 #include <QtConcurrent>
@@ -66,6 +69,45 @@ auto visible_area(const QListWidget *list_widget) -> QSize
 
     return QSize(visible_width, visible_height);
 }
+
+/**
+ * @brief the narrowest part of the title bar that must stay on a screen for the window to be
+ * draggable.
+ */
+constexpr int MIN_VISIBLE_TITLE_BAR_WIDTH = 100;
+
+/**
+ * @brief returns the saved client geometry, or the same size centered on the primary screen
+ * when the title bar above it would not be fully on any screen (a disconnected monitor, or a
+ * position saved by versions that moved the window up on every relaunch).
+ */
+auto reachable_geometry(const QRect &geometry, int title_bar_height) -> QRect
+{
+    const QRect title_bar(
+        geometry.x(), geometry.y() - title_bar_height, geometry.width(), title_bar_height);
+    const int min_visible_width = qMin(MIN_VISIBLE_TITLE_BAR_WIDTH, title_bar.width());
+
+    const auto screens = QGuiApplication::screens();
+    for (const QScreen *screen : screens)
+    {
+        const QRect visible = screen->availableGeometry().intersected(title_bar);
+        if (visible.height() == title_bar.height() && visible.width() >= min_visible_width)
+        {
+            return geometry;
+        }
+    }
+
+    const QScreen *primary = QGuiApplication::primaryScreen();
+    if (primary == nullptr)
+    {
+        return geometry;
+    }
+
+    QRect centered = geometry;
+    centered.moveCenter(primary->availableGeometry().center());
+    centered.moveTop(qMax(centered.top(), primary->availableGeometry().top() + title_bar_height));
+    return centered;
+}
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
@@ -88,8 +130,9 @@ MainWindow::MainWindow(QWidget *parent)
     app_settings_storage::instance().load();
 
     auto settings = app_settings_storage::instance().get();
-    this->setGeometry(
-        settings.window.x, settings.window.y, settings.window.width, settings.window.height);
+    this->setGeometry(reachable_geometry(
+        QRect(settings.window.x, settings.window.y, settings.window.width, settings.window.height),
+        this->style()->pixelMetric(QStyle::PM_TitleBarHeight, nullptr, this)));
 
     set_theme_according_to_mode();
 
@@ -279,7 +322,12 @@ MainWindow::~MainWindow()
 auto MainWindow::closeEvent(QCloseEvent *event) -> void
 {
     auto &settings = app_settings_storage::instance().get();
-    settings.window = {this->x(), this->y(), this->width(), this->height()};
+    /**
+     * Save the client area, the same geometry setGeometry() restores on startup: saving the
+     * frame position (x()/y()) moved the window up by its title bar height on every relaunch.
+     */
+    const QRect geometry = this->geometry();
+    settings.window = {geometry.x(), geometry.y(), geometry.width(), geometry.height()};
 
     app_settings_storage::instance().save();
 
