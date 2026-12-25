@@ -856,6 +856,50 @@
                </property>
               </widget>
              </item>
+             <item row="7" column="0">
+              <widget class="QLabel" name="settings_mcp_server_label">
+               <property name="text">
+                <string>MCP server:</string>
+               </property>
+              </widget>
+             </item>
+             <item row="7" column="1">
+              <widget class="QCheckBox" name="settings_mcp_server_checkbox">
+               <property name="toolTip">
+                <string>Starts a local MCP server that lets an AI agent control this application for testing.</string>
+               </property>
+              </widget>
+             </item>
+             <item row="8" column="0">
+              <widget class="QLabel" name="settings_mcp_server_port_label">
+               <property name="text">
+                <string>MCP server port:</string>
+               </property>
+              </widget>
+             </item>
+             <item row="8" column="1">
+              <widget class="QLineEdit" name="settings_mcp_server_port_line_edit">
+               <property name="toolTip">
+                <string>Local TCP port the MCP server listens on (1-65535). Press Enter to apply.</string>
+               </property>
+              </widget>
+             </item>
+             <item row="9" column="1">
+              <widget class="SubLabel" name="settings_mcp_server_status_label">
+               <property name="sizePolicy">
+                <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+                 <horstretch>0</horstretch>
+                 <verstretch>0</verstretch>
+                </sizepolicy>
+               </property>
+               <property name="text">
+                <string>Disabled</string>
+               </property>
+               <property name="textInteractionFlags">
+                <set>Qt::TextSelectableByMouse</set>
+               </property>
+              </widget>
+             </item>
             </layout>
            </item>
            <item>

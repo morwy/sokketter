@@ -16,10 +16,11 @@ if(PLATFORM_OS_MACOS)
 endif()
 
 find_package(Threads REQUIRED)
-find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent Network)
 
 include_directories(${CMAKE_CURRENT_LIST_DIR}/sources)
 include_directories(${CMAKE_CURRENT_LIST_DIR}/sources/Qt)
+include_directories(${CMAKE_CURRENT_LIST_DIR}/sources/MCP)
 include_directories(${CMAKE_CURRENT_LIST_DIR}/../libsokketter/include)
 include_directories(${CMAKE_CURRENT_LIST_DIR}/../third-party)
 include_directories(${CMAKE_CURRENT_LIST_DIR}/../third-party/ClickableLabel)
@@ -69,8 +70,14 @@ elseif(PLATFORM_OS_WINDOWS)
     list(APPEND FILE_EXTENSIONS *.rc)
 endif()
 
+#
+# Only sources/ and resources/ are collected, so that the sources of tests/ do not end up in the
+# application.
+#
 foreach(FILE_EXTENSION IN LISTS FILE_EXTENSIONS)
-    file (GLOB_RECURSE FOUND_FILES ${CMAKE_CURRENT_SOURCE_DIR}/${FILE_EXTENSION})
+    file (GLOB_RECURSE FOUND_FILES ${CMAKE_CURRENT_SOURCE_DIR}/sources/${FILE_EXTENSION})
+    set(PROJECT_FOLDER_FILES ${PROJECT_FOLDER_FILES} ${FOUND_FILES})
+    file (GLOB_RECURSE FOUND_FILES ${CMAKE_CURRENT_SOURCE_DIR}/resources/${FILE_EXTENSION})
     set(PROJECT_FOLDER_FILES ${PROJECT_FOLDER_FILES} ${FOUND_FILES})
 endforeach()
 
@@ -130,7 +137,14 @@ sokketter_set_output_directories(${PROJECT_NAME})
 #
 # Link with sokketter dependencies.
 #
-target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::Widgets Qt6::Concurrent Threads::Threads ${SOKKETTER_LIBRARIES})
+target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::Widgets Qt6::Concurrent Qt6::Network Threads::Threads ${SOKKETTER_LIBRARIES})
 foreach (SOKKETTER_DEPENDENCY IN LISTS SOKKETTER_DEPENDENCIES)
     add_dependencies(${PROJECT_NAME} ${SOKKETTER_DEPENDENCY})
 endforeach()
+
+#
+# Add tests if available.
+#
+if(SOKKETTER_ENABLE_TESTING)
+    add_subdirectory(tests)
+endif()

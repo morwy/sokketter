@@ -12,12 +12,16 @@
 #include <QThreadPool>
 
 #include <functional>
+#include <memory>
 
 QT_BEGIN_NAMESPACE
 namespace Ui {
     class MainWindow;
 }
 QT_END_NAMESPACE
+
+class mcp_server_controller;
+class activity_tracker;
 
 class MainWindow : public QMainWindow
 {
@@ -30,7 +34,7 @@ public:
 signals:
     auto newPowerStripReceived(std::vector<std::shared_ptr<sokketter::power_strip>> power_strips)
         -> void;
-    auto newStatusReceived(sokketter::enumeration_status status) -> void;
+    auto newStatusReceived(sokketter::enumeration_status status, quint64 generation) -> void;
     auto toggleResetButton(SocketListItem *object, bool is_on) -> void;
 
 protected:
@@ -39,7 +43,7 @@ protected:
 private slots:
     auto onNewPowerStripReceived(std::vector<std::shared_ptr<sokketter::power_strip>> power_strips)
         -> void;
-    auto onNewStatusReceived(sokketter::enumeration_status status) -> void;
+    auto onNewStatusReceived(sokketter::enumeration_status status, quint64 generation) -> void;
     auto onPowerStripClicked(QListWidgetItem *item) -> void;
     auto onSocketClicked(QListWidgetItem *item) -> void;
     auto onSocketResetClicked(SocketListItem *item) -> void;
@@ -54,9 +58,21 @@ private:
      */
     QThreadPool m_device_pool;
 
+    /**
+     * @brief device enumerations and device operations (device tasks, socket state reads and
+     * timed socket resets including their waiting time) still running, as the MCP tools that
+     * wait for the application to settle see them; owned by the window.
+     */
+    activity_tracker *m_activity = nullptr;
+
+    /**
+     * @brief runs the MCP server for AI-driven UI testing while it is enabled in the settings.
+     */
+    mcp_server_controller *m_mcp_server_controller = nullptr;
+
     auto new_devices_received(std::vector<std::shared_ptr<sokketter::power_strip>> power_strips)
         -> void;
-    auto new_status_received(sokketter::enumeration_status status) -> void;
+    auto new_status_received(sokketter::enumeration_status status, quint64 generation) -> void;
 
     /**
      * @brief runs a blocking device operation on the worker thread and delivers the resulting
@@ -83,6 +99,11 @@ private:
     auto populate_authentication_page(PowerStripListItem *item) -> void;
     auto initialize_settings_page() -> void;
     auto initialize_about_page() -> void;
+
+    /**
+     * @brief connects the MCP server settings to its controller.
+     */
+    auto initialize_mcp_server_settings() -> void;
 
     auto connect_socket_list_on_click() -> void;
 

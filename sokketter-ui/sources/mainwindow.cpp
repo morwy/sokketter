@@ -9,9 +9,12 @@
 #include <Qt/SocketListItem.h>
 #include <app_logger.h>
 #include <app_settings_storage.h>
+#include <mcp_server_controller.h>
+#include <mcp_ui_tools.h>
 #include <spdlog/sinks/daily_file_sink.h>
 #include <spdlog/spdlog.h>
 #include <theme_stylesheets.h>
+#include <activity_tracker.h>
 
 #ifdef Q_OS_WIN
 #    include <windows_titlebar_theme.h>
@@ -68,6 +71,7 @@ auto visible_area(const QListWidget *list_widget) -> QSize
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_ui(new Ui::MainWindow)
+    , m_activity(new activity_tracker(this))
 {
     initialize_app_logger();
 
@@ -190,8 +194,26 @@ MainWindow::MainWindow(QWidget *parent)
         repopulate_socket_list();
     });
 
+    m_mcp_server_controller = new mcp_server_controller(
+        []() {
+            const auto &settings = app_settings_storage::instance().get();
+            return mcp_server_settings{settings.is_mcp_server_enabled, settings.mcp_server_port};
+        },
+        [](const mcp_server_settings &changed) {
+            auto &settings = app_settings_storage::instance().get();
+            settings.is_mcp_server_enabled = changed.is_enabled;
+            settings.mcp_server_port = changed.port;
+            app_settings_storage::instance().save();
+        },
+        this);
+    register_ui_tools(m_mcp_server_controller->server(), this,
+        ui_access{m_ui->stackedWidget, m_ui->power_strip_enumeration_status_label,
+            [activity = m_activity]() { return activity->activity(); }, m_activity});
+
     initialize_settings_page();
     initialize_about_page();
+
+    m_mcp_server_controller->apply();
 
     m_ui->about_new_version_label->hide();
     QObject::connect(m_ui->about_new_version_label, &QLabel::linkActivated, this,
@@ -229,6 +251,13 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    /**
+     * @brief stop the MCP server explicitly: as a child object it would otherwise only be
+     * destroyed after the logger it logs to has been deinitialized below.
+     */
+    delete m_mcp_server_controller;
+    m_mcp_server_controller = nullptr;
+
     m_device_pool.clear();
     m_device_pool.waitForDone();
 
@@ -387,8 +416,14 @@ auto MainWindow::onNewPowerStripReceived(
     list_widget->setUpdatesEnabled(true);
 }
 
-auto MainWindow::onNewStatusReceived(sokketter::enumeration_status status) -> void
+auto MainWindow::onNewStatusReceived(sokketter::enumeration_status status, quint64 generation)
+    -> void
 {
+    if (status == sokketter::enumeration_status::COMPLETED)
+    {
+        m_activity->end_enumeration(generation);
+    }
+
     SPDLOG_LOGGER_INFO(
         APP_LOGGER, "New status: {}.", sokketter::enumeration_status_to_string(status));
 
@@ -437,9 +472,25 @@ auto MainWindow::repopulate_device_list() -> void
             static_cast<int>(sokketter::power_strip_type::ETHERNET_DEVICES));
     }
 
+    /**
+     * @brief each request carries its generation into its status callback, so that only the
+     * completion of the latest request ends the enumeration (see activity_tracker).
+     */
+    const quint64 generation = m_activity->begin_enumeration();
+
+    if (filter.included_types == sokketter::power_strip_type::UNKNOWN)
+    {
+        /**
+         * With every device type disabled the library searches nothing and reports no status,
+         * so the request is complete right away.
+         */
+        m_activity->end_enumeration(generation);
+    }
+
     sokketter::devices(filter,
         std::bind(&MainWindow::new_devices_received, this, std::placeholders::_1),
-        std::bind(&MainWindow::new_status_received, this, std::placeholders::_1));
+        [this, generation](
+            sokketter::enumeration_status status) { new_status_received(status, generation); });
 }
 
 auto MainWindow::redraw_device_list() -> void
@@ -548,11 +599,14 @@ auto MainWindow::refresh_socket_states_async() -> void
         return;
     }
 
+    auto operation = m_activity->begin_device_operation();
+
     auto *watcher = new QFutureWatcher<std::vector<bool>>(this);
-    QObject::connect(
-        watcher, &QFutureWatcher<std::vector<bool>>::finished, this, [this, watcher, device]() {
+    QObject::connect(watcher, &QFutureWatcher<std::vector<bool>>::finished, this,
+        [this, watcher, device, operation]() {
             const std::vector<bool> states = watcher->result();
             watcher->deleteLater();
+            operation->end();
 
             if (m_device != device)
             {
@@ -595,11 +649,20 @@ auto MainWindow::refresh_socket_states_async() -> void
 auto MainWindow::run_device_task(std::function<bool()> work, std::function<void(bool)> on_done)
     -> void
 {
+    auto operation = m_activity->begin_device_operation();
+
     auto *watcher = new QFutureWatcher<bool>(this);
-    QObject::connect(
-        watcher, &QFutureWatcher<bool>::finished, this, [watcher, on_done = std::move(on_done)]() {
+    QObject::connect(watcher, &QFutureWatcher<bool>::finished, this,
+        [watcher, operation, on_done = std::move(on_done)]() {
             const bool result = watcher->result();
             watcher->deleteLater();
+
+            /**
+             * Released before on_done, which may chain further operations; both run in this
+             * one slot, so the count never drops to zero in between for an observer, which
+             * checks only after the slot.
+             */
+            operation->end();
             on_done(result);
         });
 
@@ -1060,6 +1123,42 @@ auto MainWindow::initialize_settings_page() -> void
 
         repopulate_device_list();
     });
+
+    initialize_mcp_server_settings();
+}
+
+auto MainWindow::initialize_mcp_server_settings() -> void
+{
+    const auto &settings = app_settings_storage::instance().get();
+
+    m_ui->settings_mcp_server_checkbox->setChecked(settings.is_mcp_server_enabled);
+    QObject::connect(m_ui->settings_mcp_server_checkbox, &QCheckBox::clicked, this,
+        [this](bool is_checked) { m_mcp_server_controller->set_enabled(is_checked); });
+
+    /**
+     * @brief the port is a plain text field that is applied on Enter only, see
+     * mcp_server_controller::submit_port().
+     */
+    m_ui->settings_mcp_server_port_line_edit->setText(QString::number(settings.mcp_server_port));
+    QObject::connect(m_ui->settings_mcp_server_port_line_edit, &QLineEdit::returnPressed, this,
+        [this]() {
+            m_mcp_server_controller->submit_port(
+                m_ui->settings_mcp_server_port_line_edit->text());
+        });
+    QObject::connect(m_mcp_server_controller, &mcp_server_controller::port_changed, this,
+        [this](uint16_t port) {
+            m_ui->settings_mcp_server_port_line_edit->setText(QString::number(port));
+        });
+
+    /**
+     * @brief the status label is single-line, so the full text is mirrored into its tooltip in
+     * case it is cut off.
+     */
+    QObject::connect(m_mcp_server_controller, &mcp_server_controller::status_changed, this,
+        [this](const QString &status) {
+            m_ui->settings_mcp_server_status_label->setText(status);
+            m_ui->settings_mcp_server_status_label->setToolTip(status);
+        });
 }
 
 auto MainWindow::initialize_about_page() -> void
@@ -1331,6 +1430,12 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
     const size_t socket_index = item->socket_index();
     const auto reset_msec = item->socket_configuration().configurable_reset_msec;
 
+    /**
+     * @brief the reset as a whole counts as one device operation, so that the wait between
+     * powering off and on again is not mistaken for idleness.
+     */
+    auto operation = m_activity->begin_device_operation();
+
     auto device = m_device;
     QPointer<SocketListItem> guard(item);
 
@@ -1347,13 +1452,13 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
             socket.power(false);
             return socket.is_powered_on();
         },
-        [this, guard, device, socket_index, reset_msec](bool state) {
+        [this, guard, device, socket_index, reset_msec, operation](bool state) {
             if (guard != nullptr && m_device == device)
             {
                 guard->set_state(state);
             }
 
-            QTimer::singleShot(reset_msec, this, [this, guard, device, socket_index]() {
+            QTimer::singleShot(reset_msec, this, [this, guard, device, socket_index, operation]() {
                 run_device_task(
                     [device, socket_index]() -> bool {
                         const auto socket_opt = device->socket(socket_index);
@@ -1366,7 +1471,9 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
                         socket.power(true);
                         return socket.is_powered_on();
                     },
-                    [this, guard, device](bool restored_state) {
+                    [this, guard, device, operation](bool restored_state) {
+                        operation->end();
+
                         if (guard != nullptr && m_device == device)
                         {
                             guard->set_state(restored_state);
@@ -1392,9 +1499,10 @@ auto MainWindow::new_devices_received(
     emit newPowerStripReceived(power_strips);
 }
 
-auto MainWindow::new_status_received(sokketter::enumeration_status status) -> void
+auto MainWindow::new_status_received(sokketter::enumeration_status status, quint64 generation)
+    -> void
 {
-    emit newStatusReceived(status);
+    emit newStatusReceived(status, generation);
 }
 
 auto MainWindow::event(QEvent *event) -> bool

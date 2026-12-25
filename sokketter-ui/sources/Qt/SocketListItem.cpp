@@ -94,8 +94,19 @@ auto SocketListItem::socket_index() const -> const size_t &
 
 void SocketListItem::set_state(const bool is_on) const
 {
+    m_state = is_on;
     m_ui->status_label->setState(is_on);
     m_ui->status_label->setToolTip(is_on ? tr("powered on") : tr("powered off"));
+}
+
+auto SocketListItem::state() const -> std::optional<bool>
+{
+    return m_state;
+}
+
+auto SocketListItem::reset_button() const -> const QPushButton *
+{
+    return m_ui->configurable_reset_button;
 }
 
 void SocketListItem::toggle_reset_button_state(const bool is_enabled)

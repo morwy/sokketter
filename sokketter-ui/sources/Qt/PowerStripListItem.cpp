@@ -51,6 +51,11 @@ auto PowerStripListItem::configuration() const -> const sokketter::power_strip_c
     return m_configuration;
 }
 
+auto PowerStripListItem::state() const -> std::optional<bool>
+{
+    return m_state;
+}
+
 void PowerStripListItem::set_state(const bool is_on) const
 {
     /**

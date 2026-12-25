@@ -24,6 +24,7 @@ NEVER try to build the project by calling CMake directly, as Build.py handles pl
 - Tests are opt-in via `-DSOKKETTER_ENABLE_TESTING=true` (GoogleTest, discovered with `gtest_discover_tests`).
 - Coverage: [get_coverage.sh](get_coverage.sh) (lcov, non-Windows only). CMake option is `-DSOKKETTER_ENABLE_COVERAGE=true`.
 - Fake devices for testing without hardware: set the `LIBSOKKETTER_TEST_DEVICE_NUMBER` env var to the desired count.
+- Driving the GUI as an agent: enable the MCP server in the GUI settings (`is_mcp_server_enabled` in `sokketter-ui.json`) and connect to `http://127.0.0.1:48765/mcp` (port configurable in the same settings section, `mcp_server_port`); see the MCP section of [TESTING.md](TESTING.md). Implementation: [http_server.cpp](sokketter-ui/sources/MCP/http_server.cpp) (HTTP connections), [mcp_server.cpp](sokketter-ui/sources/MCP/mcp_server.cpp) (MCP protocol on top of it) and [mcp_ui_tools.cpp](sokketter-ui/sources/MCP/mcp_ui_tools.cpp) (tool registration), with the tools themselves in the `mcp_ui_*` files in the same [MCP/](sokketter-ui/sources/MCP) folder (describing the UI, finding targets, acting, observing).
 - Linux requires the udev rules in [udev-rules/](udev-rules) for USB device access.
 
 ## Architecture
@@ -49,3 +50,4 @@ Device configuration is persisted as JSON (nlohmann) to `devices.json` under the
 ## Gotchas
 
 - Sources are collected with recursive globs; adding a new `.cpp`/`.h` under an existing component requires re-running CMake configure.
+- Qt runtime libraries are only deployed by the PACKAGE stage; to launch a freshly built GUI from `bin/`, put the Qt `bin` folder (e.g. `C:\Qt\6.5.3\msvc2019_64\bin`) on `PATH` first, otherwise it hangs on a missing-DLL error.

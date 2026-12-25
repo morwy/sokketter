@@ -5,6 +5,8 @@
 
 #include <json/json.hpp>
 
+#include <cstdint>
+
 struct window_settings
 {
     int x = 0;
@@ -46,6 +48,11 @@ NLOHMANN_JSON_SERIALIZE_ENUM(theme_type, {
                                              {theme_type::T_DARK, "dark"},
                                          })
 
+/**
+ * @brief default loopback TCP port of the MCP server.
+ */
+constexpr uint16_t DEFAULT_MCP_SERVER_PORT = 48765;
+
 struct app_settings
 {
     window_settings window;
@@ -54,6 +61,16 @@ struct app_settings
 
     bool is_usb_devices_allowed = true;
     bool is_ethernet_devices_allowed = false;
+
+    /**
+     * @brief whether the MCP server for AI-driven UI testing is started with the application.
+     */
+    bool is_mcp_server_enabled = false;
+
+    /**
+     * @brief loopback TCP port the MCP server listens on.
+     */
+    uint16_t mcp_server_port = DEFAULT_MCP_SERVER_PORT;
 };
 
 void to_json(nlohmann::json &j, const app_settings &s);

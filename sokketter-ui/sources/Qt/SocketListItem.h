@@ -8,6 +8,10 @@
 #include <QDebug>
 #include <QWidget>
 
+#include <optional>
+
+class QPushButton;
+
 namespace Ui {
     class SocketListItem;
 }
@@ -28,6 +32,16 @@ public:
 
     auto set_state(const bool is_on) const -> void;
 
+    /**
+     * @brief last power state rendered by set_state; empty until the state was first read.
+     */
+    auto state() const -> std::optional<bool>;
+
+    /**
+     * @brief the button that power-cycles the socket; hidden unless a reset time is configured.
+     */
+    auto reset_button() const -> const QPushButton *;
+
     auto toggle_reset_button_state(const bool is_enabled) -> void;
 
 signals:
@@ -41,6 +55,7 @@ private:
     const sokketter::power_strip_configuration m_power_strip;
     const sokketter::socket_configuration m_socket;
     const size_t m_socket_index;
+    mutable std::optional<bool> m_state = std::nullopt;
 
     auto event(QEvent *event) -> bool override;
     auto setThemeAccordingToMode() -> void;
