@@ -531,6 +531,9 @@ namespace sokketter {
      * @param filter settings stating which devices to list.
      * @return vector of power_strip objects.
      * @attention non-blocking call.
+     * @attention stored devices of the types the filter leaves out are detached (reported as
+     * disconnected). A filter that includes no device type searches nothing, but still delivers
+     * the stored devices once and reports enumeration_status::COMPLETED.
      */
     auto EXPORTED devices(
         const device_filter &filter, device_callback device_cb, status_callback status_cb) -> void;

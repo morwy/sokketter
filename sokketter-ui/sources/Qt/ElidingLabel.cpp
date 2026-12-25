@@ -18,6 +18,11 @@ void ElidingLabel::setText(const QString &text)
     updateGeometry();
 }
 
+void ElidingLabel::clear()
+{
+    setText(QString());
+}
+
 auto ElidingLabel::fullText() const -> QString
 {
     return m_text;
