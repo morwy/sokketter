@@ -974,7 +974,7 @@ TEST_F(mcp_server_test, calls_in_progress_are_answered_when_the_server_stops)
 TEST(mcp_server_limits_test, idle_connections_are_closed_after_the_timeout)
 {
     mcp_server_limits limits;
-    limits.idle_timeout = std::chrono::milliseconds(300);
+    limits.http.idle_timeout = std::chrono::milliseconds(300);
     mcp_server server(nullptr, limits);
     ASSERT_TRUE(server.start(0)) << server.error_string().toStdString();
 
@@ -996,7 +996,7 @@ TEST(mcp_server_limits_test, idle_connections_are_closed_after_the_timeout)
 TEST(mcp_server_limits_test, connections_in_use_are_kept_past_the_timeout)
 {
     mcp_server_limits limits;
-    limits.idle_timeout = std::chrono::milliseconds(300);
+    limits.http.idle_timeout = std::chrono::milliseconds(300);
     mcp_server server(nullptr, limits);
     ASSERT_TRUE(server.start(0)) << server.error_string().toStdString();
 
@@ -1025,14 +1025,14 @@ TEST(mcp_server_limits_test, connections_in_use_are_kept_past_the_timeout)
 TEST(mcp_server_limits_test, limits_are_taken_from_the_constructor)
 {
     mcp_server_limits connection_limits;
-    connection_limits.max_connections = 2;
+    connection_limits.http.max_connections = 2;
     mcp_server few_connections(nullptr, connection_limits);
     ASSERT_TRUE(few_connections.start(0)) << few_connections.error_string().toStdString();
 
     mcp_server_limits request_limits;
     request_limits.max_batch_size = 2;
     request_limits.max_json_depth = 4;
-    request_limits.max_body_size = 256;
+    request_limits.http.max_body_size = 256;
     mcp_server small_requests(nullptr, request_limits);
     ASSERT_TRUE(small_requests.start(0)) << small_requests.error_string().toStdString();
 

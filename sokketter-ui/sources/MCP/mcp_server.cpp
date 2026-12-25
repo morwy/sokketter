@@ -215,9 +215,7 @@ mcp_server::mcp_server(QObject *parent, const mcp_server_limits &limits)
               http_server::abandoned_check is_abandoned) {
               handle_request(request, std::move(respond), std::move(is_abandoned));
           },
-          http_server_limits{limits.max_header_size, limits.max_body_size, limits.max_connections,
-              limits.idle_timeout, limits.max_pending_output},
-          "MCP server", this))
+          limits.http, "MCP server", this))
 {}
 
 mcp_server::~mcp_server()

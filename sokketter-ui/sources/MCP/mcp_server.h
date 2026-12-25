@@ -101,28 +101,12 @@ struct mcp_tool
 struct mcp_server_limits
 {
     /**
-     * @brief upper bound of the request line plus headers; anything larger is rejected.
+     * @brief limits of the underlying HTTP server, with its defaults. For MCP they are generous:
+     * tool calls are well below 1 KiB, a client needs one or two connections, and a response is
+     * a few MiB at most (a screenshot at native resolution); they only keep a misbehaving local
+     * process from exhausting memory or connections.
      */
-    qsizetype max_header_size = 64 * 1024;
-
-    /**
-     * @brief upper bound of a request body; tool calls are well below 1 KiB, this only guards
-     * memory.
-     */
-    qsizetype max_body_size = 1024 * 1024;
-
-    /**
-     * @brief upper bound of simultaneously open connections; an MCP client needs one or two, the
-     * limit keeps a misbehaving local process from piling up connections and buffers.
-     */
-    size_t max_connections = 8;
-
-    /**
-     * @brief a connection without traffic for this long is closed. Announced to clients via
-     * the Keep-Alive header (in whole seconds, at least one), so that they do not reuse a
-     * connection the server is about to close.
-     */
-    std::chrono::milliseconds idle_timeout = std::chrono::seconds(30);
+    http_server_limits http;
 
     /**
      * @brief upper bound of array and object nesting in a request. MCP messages need fewer than
@@ -137,14 +121,6 @@ struct mcp_server_limits
      * 2025-06-18 revision, so the limit only keeps a single request from freezing the window.
      */
     size_t max_batch_size = 16;
-
-    /**
-     * @brief upper bound of response data a connection may have waiting to be sent. Beyond it no
-     * further request of the connection is served until the client has read some, so that a
-     * client pipelining requests without reading the responses cannot grow memory without bound.
-     * Well above a single response (a screenshot at native resolution is a few MiB at most).
-     */
-    qint64 max_pending_output = 8 * 1024 * 1024;
 };
 
 /**
