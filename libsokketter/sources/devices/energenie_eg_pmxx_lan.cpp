@@ -187,7 +187,7 @@ auto energenie_eg_pmxx_lan::power_socket(size_t index, bool is_toggled) -> bool
     return true;
 }
 
-auto energenie_eg_pmxx_lan::socket_status(size_t index) -> bool
+auto energenie_eg_pmxx_lan::socket_status(size_t index) -> std::optional<bool>
 {
     const std::lock_guard<std::mutex> lock(m_communication_mutex);
 
@@ -196,7 +196,7 @@ auto energenie_eg_pmxx_lan::socket_status(size_t index) -> bool
         SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER,
             "{}: skipping checking socket status due to disconnected status.", this->to_string(),
             index);
-        return false;
+        return std::nullopt;
     }
 
     const bool cache_fresh =
@@ -212,7 +212,7 @@ auto energenie_eg_pmxx_lan::socket_status(size_t index) -> bool
         {
             SPDLOG_LOGGER_ERROR(
                 SOKKETTER_LOGGER, "{}: failed reading socket {} status.", this->to_string(), index);
-            return false;
+            return std::nullopt;
         }
     }
 
@@ -220,7 +220,7 @@ auto energenie_eg_pmxx_lan::socket_status(size_t index) -> bool
     {
         SPDLOG_LOGGER_ERROR(
             SOKKETTER_LOGGER, "{}: socket {} status is not available.", this->to_string(), index);
-        return false;
+        return std::nullopt;
     }
 
     return m_socket_states[index - 1];

@@ -413,6 +413,81 @@ TEST(cli_authentication_tests, logout_on_device_without_stored_credentials_is_re
         << "a rejected logout must not mutate the device configuration";
 }
 
+/**
+ * @attention a device that requires authentication but carries no stored credential (e.g. after
+ * logout) cannot report its socket states: the status must fail instead of printing every socket
+ * as "off" with a successful exit code (CLI-HW-28).
+ */
+TEST(cli_authentication_tests, power_status_without_stored_credentials_fails)
+{
+    const fake_authentication_scope scope("1", "secret");
+
+    const auto device = first_available_device();
+    if (device == nullptr)
+    {
+        GTEST_SKIP() << "no device is available";
+    }
+
+    std::vector<char *> args = {(char *)"sokketter-cli", (char *)"power", (char *)"status",
+        (char *)"--device-at-index", (char *)"1"};
+
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+
+    const auto &return_code = cli_parser::parse_and_process(
+        static_cast<int>(args.size()), args.data());
+
+    const auto &out = testing::internal::GetCapturedStdout();
+    const auto &err = testing::internal::GetCapturedStderr();
+
+    /**
+     * @attention the library logs the failed reads through spdlog, which writes to stdout, so only
+     * the header and the absence of a socket status line are checked there.
+     */
+    ASSERT_EQ(return_code, EXIT_FAILURE);
+    ASSERT_THAT(out, StartsWith(expected_device_header(device)));
+    ASSERT_THAT(out, Not(HasSubstr("status:")));
+    for (const auto *socket_line :
+        {"  Socket 1: failed to read the status.\n", "  Socket 2: failed to read the status.\n",
+            "  Socket 3: failed to read the status.\n",
+            "  Socket 4: failed to read the status.\n"})
+    {
+        ASSERT_THAT(err, HasSubstr(socket_line));
+    }
+}
+
+/**
+ * @attention toggling needs the current state to pick the target; when it cannot be read the
+ * toggle must fail instead of assuming the socket is off and powering it on.
+ */
+TEST(cli_authentication_tests, power_toggle_without_readable_state_fails)
+{
+    const fake_authentication_scope scope("1", "secret");
+
+    const auto device = first_available_device();
+    if (device == nullptr)
+    {
+        GTEST_SKIP() << "no device is available";
+    }
+
+    std::vector<char *> args = {(char *)"sokketter-cli", (char *)"power", (char *)"toggle",
+        (char *)"--device-at-index", (char *)"1", (char *)"--sockets", (char *)"1"};
+
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+
+    const auto &return_code = cli_parser::parse_and_process(
+        static_cast<int>(args.size()), args.data());
+
+    const auto &out = testing::internal::GetCapturedStdout();
+    const auto &err = testing::internal::GetCapturedStderr();
+
+    ASSERT_EQ(return_code, EXIT_FAILURE);
+    ASSERT_THAT(out, StartsWith(expected_device_header(device)));
+    ASSERT_THAT(out, Not(HasSubstr("toggled.")));
+    ASSERT_THAT(err, HasSubstr("  Socket 1: failed to toggle.\n"));
+}
+
 TEST(cli_authentication_tests, login_help_takes_precedence)
 {
     // MAN-CLI-42

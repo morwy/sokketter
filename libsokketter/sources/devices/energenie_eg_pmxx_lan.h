@@ -56,7 +56,7 @@ private:
     std::mutex m_communication_mutex;
 
     auto power_socket(size_t index, bool is_toggled) -> bool override;
-    auto socket_status(size_t index) -> bool override;
+    auto socket_status(size_t index) -> std::optional<bool> override;
 
     /**
      * @brief performs a single status query and refreshes the cached socket states.

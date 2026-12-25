@@ -160,7 +160,7 @@ sokketter::socket::socket(const socket_configuration &configuration)
 }
 
 sokketter::socket::socket(const size_t index, std::function<bool(size_t, bool)> power_cb,
-    std::function<bool(size_t)> status_cb)
+    std::function<std::optional<bool>(size_t)> status_cb)
     : m_index(index)
     , m_power_cb(power_cb)
     , m_status_cb(status_cb)
@@ -199,19 +199,35 @@ auto sokketter::socket::toggle() const noexcept -> bool
         return false;
     }
 
-    const bool powered_on = is_powered_on();
+    /**
+     * @attention without a known current state the toggle target is unknown: switching to "on"
+     * as if the socket were off could power a socket that is already on, or leave it unchanged.
+     */
+    const auto powered_on = power_state();
+    if (!powered_on.has_value())
+    {
+        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+            "Cannot toggle socket {}: its current state could not be read.",
+            this->configuration().name);
+        return false;
+    }
 
-    return m_power_cb(m_index, !powered_on);
+    return m_power_cb(m_index, !powered_on.value());
 }
 
 auto sokketter::socket::is_powered_on() const noexcept -> bool
+{
+    return power_state().value_or(false);
+}
+
+auto sokketter::socket::power_state() const noexcept -> std::optional<bool>
 {
     if (m_status_cb == nullptr)
     {
         SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
             "Trying to check status of socket {} without set callback!",
             this->configuration().name);
-        return false;
+        return std::nullopt;
     }
 
     return m_status_cb(m_index);
@@ -219,8 +235,10 @@ auto sokketter::socket::is_powered_on() const noexcept -> bool
 
 auto sokketter::socket::to_string() const noexcept -> std::string
 {
-    return this->configuration().name + std::string(", status: ") +
-           std::string(is_powered_on() ? "on" : "off");
+    const auto state = power_state();
+    const std::string status = !state.has_value() ? "unknown" : (state.value() ? "on" : "off");
+
+    return this->configuration().name + std::string(", status: ") + status;
 }
 
 auto sokketter::power_strip_type_to_string(const power_strip_type &type) -> std::string

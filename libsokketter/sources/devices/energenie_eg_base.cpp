@@ -132,7 +132,7 @@ auto energenie_eg_base::power_socket(size_t index, bool is_toggled) -> bool
     return true;
 }
 
-auto energenie_eg_base::socket_status(size_t index) -> bool
+auto energenie_eg_base::socket_status(size_t index) -> std::optional<bool>
 {
     std::lock_guard<std::mutex> lock(m_usb_communication_mutex);
 
@@ -141,7 +141,7 @@ auto energenie_eg_base::socket_status(size_t index) -> bool
         SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER,
             "{}: skipping checking socket status due to disconnected status.", this->to_string(),
             index);
-        return false;
+        return std::nullopt;
     }
 
     SPDLOG_LOGGER_DEBUG(
@@ -159,7 +159,7 @@ auto energenie_eg_base::socket_status(size_t index) -> bool
     {
         SPDLOG_LOGGER_ERROR(
             SOKKETTER_LOGGER, "{}: failed opening the device communication!", this->to_string());
-        return false;
+        return std::nullopt;
     }
 
     const bool is_operation_succeed =
@@ -170,7 +170,7 @@ auto energenie_eg_base::socket_status(size_t index) -> bool
     if (!is_operation_succeed)
     {
         SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "{}: failed reading the status!", this->to_string());
-        return false;
+        return std::nullopt;
     }
 
     return bool(1 & buffer[1]);

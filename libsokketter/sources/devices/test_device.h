@@ -47,7 +47,7 @@ private:
     size_t m_socket_number = 4;
 
     auto power_socket(size_t index, bool is_toggled) -> bool;
-    auto socket_status(size_t index) -> bool;
+    auto socket_status(size_t index) -> std::optional<bool>;
 };
 
 #endif // TEST_DEVICE_H
