@@ -18,6 +18,14 @@ endif()
 find_package(Threads REQUIRED)
 find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent Network)
 
+#
+# Linux: the OS light/dark preference is followed through the XDG desktop portal on D-Bus.
+#
+if(PLATFORM_OS_LINUX)
+    find_package(Qt6 REQUIRED COMPONENTS DBus)
+    set(SOKKETTER_UI_PLATFORM_QT_LIBRARIES Qt6::DBus)
+endif()
+
 include_directories(${CMAKE_CURRENT_LIST_DIR}/sources)
 include_directories(${CMAKE_CURRENT_LIST_DIR}/sources/Qt)
 include_directories(${CMAKE_CURRENT_LIST_DIR}/sources/MCP)
@@ -137,7 +145,7 @@ sokketter_set_output_directories(${PROJECT_NAME})
 #
 # Link with sokketter dependencies.
 #
-target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::Widgets Qt6::Concurrent Qt6::Network Threads::Threads ${SOKKETTER_LIBRARIES})
+target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::Widgets Qt6::Concurrent Qt6::Network ${SOKKETTER_UI_PLATFORM_QT_LIBRARIES} Threads::Threads ${SOKKETTER_LIBRARIES})
 foreach (SOKKETTER_DEPENDENCY IN LISTS SOKKETTER_DEPENDENCIES)
     add_dependencies(${PROJECT_NAME} ${SOKKETTER_DEPENDENCY})
 endforeach()
