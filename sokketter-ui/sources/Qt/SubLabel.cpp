@@ -1,5 +1,7 @@
 #include "SubLabel.h"
 
 SubLabel::SubLabel(QWidget *parent, Qt::WindowFlags f)
-    : QLabel(parent, f)
-{}
+    : ElidingLabel(parent, f)
+{
+    setElideMode(Qt::ElideNone);
+}

@@ -3,9 +3,13 @@
 
 #pragma once
 
-#include <QLabel>
+#include <ElidingLabel.h>
 
-class SubLabel : public QLabel
+/**
+ * @brief secondary (greyed) text. Does not elide by default, so it behaves like a QLabel;
+ * call setElideMode() on an instance that has to fit a narrow row.
+ */
+class SubLabel : public ElidingLabel
 {
     Q_OBJECT
 

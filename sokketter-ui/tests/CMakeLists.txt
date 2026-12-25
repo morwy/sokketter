@@ -35,6 +35,8 @@ set(TESTED_FILES
     ${UI_SOURCES}/MCP/activity.h
     ${UI_SOURCES}/MCP/activity_tracker.h
     ${UI_SOURCES}/MCP/activity_tracker.cpp
+    ${UI_SOURCES}/Qt/ElidingLabel.h
+    ${UI_SOURCES}/Qt/ElidingLabel.cpp
     ${UI_SOURCES}/Qt/EmptyPowerStripListItem.h
     ${UI_SOURCES}/Qt/EmptyPowerStripListItem.cpp
     ${UI_SOURCES}/Qt/EmptyPowerStripListItem.ui

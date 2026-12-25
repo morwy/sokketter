@@ -1,6 +1,7 @@
 #include <mcp_ui_describe.h>
 
 #include <ClickableLabel.h>
+#include <Qt/ElidingLabel.h>
 #include <Qt/EmptyPowerStripListItem.h>
 #include <Qt/Header2Label.h>
 #include <Qt/HeaderLabel.h>
@@ -111,6 +112,14 @@ namespace mcp_ui {
             }
 
             return to_std(line_edit->text());
+        }
+
+        /**
+         * An eliding label may show its text shortened; report all of it.
+         */
+        if (const auto *label = qobject_cast<const ElidingLabel *>(widget))
+        {
+            return to_std(label->fullText());
         }
 
         if (const auto *label = qobject_cast<const QLabel *>(widget))

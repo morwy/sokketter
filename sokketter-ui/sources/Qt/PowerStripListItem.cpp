@@ -16,6 +16,13 @@ PowerStripListItem::PowerStripListItem(
 {
     m_ui->setupUi(this);
 
+    /**
+     * Shorten long texts at their end instead of widening the row beyond the list.
+     */
+    m_ui->name_label->setElideMode(Qt::ElideRight);
+    m_ui->type_n_address_label->setElideMode(Qt::ElideRight);
+    m_ui->description_label->setElideMode(Qt::ElideRight);
+
     configure(configuration);
     setThemeAccordingToMode();
 }

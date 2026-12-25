@@ -1242,7 +1242,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
   </customwidget>
   <customwidget>
    <class>SubheaderLabel</class>
-   <extends>QLabel</extends>
+   <extends>ElidingLabel</extends>
    <header>SubheaderLabel.h</header>
   </customwidget>
   <customwidget>
@@ -1252,7 +1252,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
   </customwidget>
   <customwidget>
    <class>SubLabel</class>
-   <extends>QLabel</extends>
+   <extends>ElidingLabel</extends>
    <header>SubLabel.h</header>
   </customwidget>
  </customwidgets>

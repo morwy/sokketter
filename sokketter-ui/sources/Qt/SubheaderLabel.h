@@ -3,9 +3,13 @@
 
 #pragma once
 
-#include <QLabel>
+#include <ElidingLabel.h>
 
-class SubheaderLabel : public QLabel
+/**
+ * @brief page subtitle. Does not elide by default, so it behaves like a QLabel; call
+ * setElideMode() on an instance that has to fit a narrow window.
+ */
+class SubheaderLabel : public ElidingLabel
 {
     Q_OBJECT
 
