@@ -28,6 +28,8 @@ set(TESTED_FILES
     ${UI_SOURCES}/MCP/mcp_ui_observe.cpp
     ${UI_SOURCES}/MCP/mcp_ui_targets.h
     ${UI_SOURCES}/MCP/mcp_ui_targets.cpp
+    ${UI_SOURCES}/linux_theme_change_detection.h
+    ${UI_SOURCES}/linux_theme_change_detection.cpp
     ${UI_SOURCES}/app_settings.h
     ${UI_SOURCES}/app_settings.cpp
     ${UI_SOURCES}/app_settings_storage.h
@@ -79,7 +81,7 @@ endif()
 #
 # Link with sokketter dependencies.
 #
-target_link_libraries(${PROJECT_NAME} PRIVATE gtest Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Threads::Threads ${SOKKETTER_LIBRARIES})
+target_link_libraries(${PROJECT_NAME} PRIVATE gtest Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network ${SOKKETTER_UI_PLATFORM_QT_LIBRARIES} Threads::Threads ${SOKKETTER_LIBRARIES})
 foreach (SOKKETTER_DEPENDENCY IN LISTS SOKKETTER_DEPENDENCIES)
     add_dependencies(${PROJECT_NAME} ${SOKKETTER_DEPENDENCY})
 endforeach()

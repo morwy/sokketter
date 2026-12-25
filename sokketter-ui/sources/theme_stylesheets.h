@@ -4,6 +4,7 @@
 #pragma once
 
 #include <app_settings_storage.h>
+#include <linux_theme_change_detection.h>
 
 #include <QApplication>
 #include <QColor>
@@ -527,6 +528,16 @@ static auto isDarkMode() -> bool
     switch (settings.theme)
     {
     case theme_type::T_AUTO: {
+#ifdef Q_OS_LINUX
+        /**
+         * Prefer the desktop portal: it is followed live, whereas Qt before 6.5 (e.g. the system Qt
+         * of Ubuntu 22.04/24.04) only knows the palette read at startup.
+         */
+        if (const auto prefers_dark = linux_os_prefers_dark(); prefers_dark.has_value())
+        {
+            return *prefers_dark;
+        }
+#endif
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         const auto scheme = QGuiApplication::styleHints()->colorScheme();
         return scheme == Qt::ColorScheme::Dark;

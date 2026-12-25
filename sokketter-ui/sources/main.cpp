@@ -9,6 +9,10 @@
 #    include "macos_theme_change_detection.h"
 #endif
 
+#ifdef Q_OS_LINUX
+#    include "linux_theme_change_detection.h"
+#endif
+
 int main(int argc, char *argv[])
 {
 #ifdef Q_OS_LINUX
@@ -45,6 +49,10 @@ int main(int argc, char *argv[])
 
 #ifdef Q_OS_MACOS
     registerForMacThemeChanges();
+#endif
+
+#ifdef Q_OS_LINUX
+    registerForLinuxThemeChanges();
 #endif
 
     MainWindow mainWindow;
