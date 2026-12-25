@@ -1290,10 +1290,10 @@ auto MainWindow::initialize_about_page() -> void
      */
     m_ui->about_version_label->setText(
         "sokketter version " + QString::fromStdString(sokketter::version().to_string()));
-    m_ui->about_own_license_label->setText("Distributed under BCD 3-Clause license");
+    m_ui->about_own_license_label->setText("Distributed under BSD 3-Clause license");
     m_ui->about_git_hash_label->setText(
         "Git commit hash: " + QString::fromStdString(sokketter::version().git_hash()));
-    m_ui->about_build_date_label->setText(QString("Build on ") + __DATE__ + " at " + __TIME__);
+    m_ui->about_build_date_label->setText(QString("Built on ") + __DATE__ + " at " + __TIME__);
 
     /**
      * @brief used components information.
@@ -1301,7 +1301,7 @@ auto MainWindow::initialize_about_page() -> void
     const QString qtVersion = QString(QT_VERSION_STR);
 
     QString licenseInfoText = R"(
-\- **Qt**, version %QT_VERSION%: used as dynamically linked libraries for providing re-linking mechanism and under acceptance of Accept Digital Rights Management terms. Qt souce code was not modified in any way and any possible modification will be non-proprietary and listed here in a detailed way. Distributed under LGPL v3 license ([link to license](https://www.gnu.org/licenses/lgpl-3.0.en.html#license-text)).
+\- **Qt**, version %QT_VERSION%: used as dynamically linked libraries for providing re-linking mechanism and under acceptance of Accept Digital Rights Management terms. Qt source code was not modified in any way and any possible modification will be non-proprietary and listed here in a detailed way. Distributed under LGPL v3 license ([link to license](https://www.gnu.org/licenses/lgpl-3.0.en.html#license-text)).
 
 \- **radix-ui** as a color scheme constructor: made by WorkOS team ([link to the profile on GitHub](https://github.com/workos)). Distributed under MIT license ([link to license](https://opensource.org/license/mit)).
 
