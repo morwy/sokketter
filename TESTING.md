@@ -208,6 +208,7 @@ cases that require at least one device real to be present.
 | UI-FUN-11 | Enable **MCP server** in Settings; send an MCP `initialize` to the shown endpoint; disable it again. | Status shows `Listening on http://127.0.0.1:48765/mcp` and the request succeeds; after disabling, status shows `Disabled` and connections are refused. | ⬜               | ⬜             | ⬜             |
 | UI-FUN-12 | Enable **MCP server**, close and relaunch; then occupy the port with another program and relaunch. | Setting persists and the server starts on launch; with the port taken, the status shows the listen error and the app keeps working. | ⬜               | ⬜             | ⬜             |
 | UI-FUN-13 | With **MCP server** enabled, change **MCP server port** to another free port and press Enter; then enter `abc` and `70000` and press Enter; relaunch. | Status shows the new endpoint; invalid entries show an "Invalid port" message and keep the server running on the previous port; the old port refuses connections, the new one answers; the port persists after relaunch. | ⬜               | ⬜             | ⬜             |
+| UI-FUN-14 | Windows: in Settings, switch the theme repeatedly between Auto, Light and Dark, including Light → Dark, both slowly and in quick succession. | After each switch settles, the title bar matches the theme (Auto follows the OS); it never stays light while the window is dark. | ⬜               | n/a           | n/a           |
 
 ### B2. Hardware (device required)
 

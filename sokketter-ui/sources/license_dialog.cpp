@@ -46,6 +46,6 @@ auto license_dialog::setThemeAccordingToMode() -> void
     this->setStyleSheet(isDarkMode() ? dark_theme : light_theme);
     this->setPalette(link_palette());
 #ifdef Q_OS_WIN
-    toggle_dark_titlebar(winId(), isDarkMode());
+    toggle_dark_titlebar(this, isDarkMode());
 #endif
 }
