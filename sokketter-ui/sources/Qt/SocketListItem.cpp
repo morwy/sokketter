@@ -96,11 +96,19 @@ auto SocketListItem::socket_index() const -> const size_t &
     return m_socket_index;
 }
 
-void SocketListItem::set_state(const bool is_on) const
+void SocketListItem::set_state(const std::optional<bool> &is_on) const
 {
     m_state = is_on;
-    m_ui->status_label->setState(is_on);
-    m_ui->status_label->setToolTip(is_on ? tr("powered on") : tr("powered off"));
+
+    if (!is_on.has_value())
+    {
+        m_ui->status_label->setState(QLedLabel::State::StateUnknown);
+        m_ui->status_label->setToolTip(tr("unknown"));
+        return;
+    }
+
+    m_ui->status_label->setState(is_on.value());
+    m_ui->status_label->setToolTip(is_on.value() ? tr("powered on") : tr("powered off"));
 }
 
 auto SocketListItem::state() const -> std::optional<bool>
