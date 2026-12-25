@@ -736,12 +736,24 @@ auto MainWindow::report_device_operation_failure(
     SPDLOG_LOGGER_WARN(APP_LOGGER, "{}: {}", device->to_string(), text.toStdString());
 
     /**
+     * @brief a failure does not say why it happened: the device may be unreachable or, if it has a
+     * password, may have rejected it, so the hint names both where both are possible.
+     */
+    const auto authentication_type = device->configuration().authentication.type;
+    const bool has_password =
+        authentication_type != sokketter::power_strip_authentication_type::NONE &&
+        authentication_type != sokketter::power_strip_authentication_type::UNKNOWN;
+    const QString hint = has_password
+                             ? "Check that the device is connected and that its password is "
+                               "correct; it is searched for again now."
+                             : "Check that the device is connected; it is searched for again now.";
+
+    /**
      * @brief window-modal and opened without blocking, so that the device search below runs while
      * the message is shown.
      */
-    auto *message_box = new QMessageBox(QMessageBox::Warning, "Device not responding",
-        text + "\nCheck that the device is connected; it is searched for again now.",
-        QMessageBox::Ok, this);
+    auto *message_box = new QMessageBox(QMessageBox::Warning, "Device operation failed",
+        text + "\n" + hint, QMessageBox::Ok, this);
     message_box->setAttribute(Qt::WA_DeleteOnClose);
     message_box->open();
 
@@ -1517,8 +1529,7 @@ auto MainWindow::onSocketClicked(QListWidgetItem *item) -> void
             if (!is_switched && m_device == device)
             {
                 report_device_operation_failure(
-                    device, QString("Socket %1 could not be switched: the device did not respond.")
-                                .arg(index + 1));
+                    device, QString("Socket %1 could not be switched.").arg(index + 1));
             }
 
             if (guard == nullptr)
@@ -1596,8 +1607,7 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
                 if (m_device == device)
                 {
                     report_device_operation_failure(
-                        device, QString("Socket %1 could not be reset: the device did not respond.")
-                                    .arg(socket_index + 1));
+                        device, QString("Socket %1 could not be reset.").arg(socket_index + 1));
                 }
 
                 if (guard != nullptr)
@@ -1623,7 +1633,7 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
                             {
                                 report_device_operation_failure(device,
                                     QString("Socket %1 was powered off but could not be powered "
-                                            "on again: the device did not respond.")
+                                            "on again.")
                                         .arg(socket_index + 1));
                             }
 

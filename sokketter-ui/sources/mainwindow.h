@@ -86,8 +86,9 @@ private:
     auto refresh_socket_states_async() -> void;
 
     /**
-     * @brief tells the user that an operation on the device failed and searches for devices again,
-     * so that a device that stopped answering is shown as disconnected.
+     * @brief tells the user that an operation on the device failed, pointing to the password too
+     * for devices that have one, and searches for devices again, so that a device that stopped
+     * answering is shown as disconnected.
      */
     auto report_device_operation_failure(
         const std::shared_ptr<sokketter::power_strip> &device, const QString &text) -> void;
