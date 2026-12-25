@@ -537,15 +537,11 @@ auto MainWindow::repopulate_device_list() -> void
      */
     const quint64 generation = m_activity->begin_enumeration();
 
-    if (filter.included_types == sokketter::power_strip_type::UNKNOWN)
-    {
-        /**
-         * With every device type disabled the library searches nothing and reports no status,
-         * so the request is complete right away.
-         */
-        m_activity->end_enumeration(generation);
-    }
-
+    /**
+     * @brief with every device type disabled the library searches nothing, but it still delivers
+     * the stored devices (as offline) and reports the completion, so that the saved devices stay
+     * listed and the enumeration ends.
+     */
     sokketter::devices(filter,
         std::bind(&MainWindow::new_devices_received, this, std::placeholders::_1),
         [this, generation](

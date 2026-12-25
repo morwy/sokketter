@@ -26,6 +26,12 @@ public:
     void setText(const QString &text);
 
     /**
+     * @brief clears the full text as well; QLabel::clear() alone would leave it in place, and the
+     * next resize or style change would show the old text again.
+     */
+    void clear();
+
+    /**
      * @brief the text as set, before shortening.
      */
     auto fullText() const -> QString;

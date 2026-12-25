@@ -327,6 +327,57 @@ auto sokketter_core::run_enumeration(
      */
     const auto handled_ids = std::make_shared<std::set<std::string>>();
 
+    /**
+     * @brief stored devices of the types the request does not search for (e.g. a bus whose search
+     * was switched off during the session) are detached, so that they show as offline and cannot
+     * be used, exactly like after a restart, where they are never attached in the first place.
+     * The device list is delivered right away when this changed a device's state, and always
+     * when the request searches for nothing at all, since no search follows that would deliver it.
+     */
+    const auto included_types = static_cast<underlying>(request->filter.included_types);
+    const auto excluded_types = static_cast<sokketter::power_strip_type>(
+        static_cast<underlying>(sokketter::power_strip_type::ALL_DEVICES) & ~included_types);
+    const bool searches_nothing =
+        (included_types & static_cast<underlying>(sokketter::power_strip_type::ALL_DEVICES)) == 0;
+
+    {
+        bool has_detached_devices = false;
+        std::vector<std::shared_ptr<sokketter::power_strip>> devices_copy;
+        {
+            const std::lock_guard<std::mutex> database_lock(m_database_mutex);
+
+            for (const auto &device : m_database.get())
+            {
+                if (device &&
+                    (static_cast<underlying>(device->configuration().type) &
+                        static_cast<underlying>(excluded_types)) != 0 &&
+                    device->is_connected())
+                {
+                    has_detached_devices = true;
+                    break;
+                }
+            }
+
+            detach_unhandled_devices(excluded_types, {});
+            devices_copy = m_database.get();
+        }
+
+        if ((has_detached_devices || searches_nothing) && request->device_cb)
+        {
+            request->device_cb(devices_copy);
+        }
+    }
+
+    if (searches_nothing)
+    {
+        if (request->status_cb)
+        {
+            request->status_cb(sokketter::enumeration_status::COMPLETED);
+        }
+
+        return;
+    }
+
     if ((static_cast<underlying>(request->filter.included_types) &
             static_cast<underlying>(sokketter::power_strip_type::USB_DEVICES)) != 0)
     {
