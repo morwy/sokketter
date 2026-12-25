@@ -85,6 +85,19 @@ private:
      */
     auto refresh_socket_states_async() -> void;
 
+    /**
+     * @brief tells the user that an operation on the device failed and searches for devices again,
+     * so that a device that stopped answering is shown as disconnected.
+     */
+    auto report_device_operation_failure(
+        const std::shared_ptr<sokketter::power_strip> &device, const QString &text) -> void;
+
+    /**
+     * @brief enables or disables the open socket page when the current device was found connected
+     * or disconnected by a device search.
+     */
+    auto sync_socket_page_connection() -> void;
+
     auto repopulate_device_list() -> void;
     auto redraw_device_list() -> void;
 
