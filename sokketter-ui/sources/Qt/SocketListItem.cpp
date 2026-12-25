@@ -20,10 +20,14 @@ SocketListItem::SocketListItem(const sokketter::power_strip_configuration &power
     m_ui->status_label->setState(QLedLabel::State::StateUnknown);
     m_ui->status_label->setToolTip(tr("unknown"));
 
-    const auto &title_text = "**Socket " + QString::number(socket_index + 1) +
-                             "**: " + QString::fromStdString(socket.name);
-
-    m_ui->name_label->setText(title_text);
+    /**
+     * Shorten long texts at their end instead of widening the row beyond the list; in the title
+     * only the socket name is shortened, "Socket N" stays.
+     */
+    m_ui->name_label->setElideMode(Qt::ElideRight);
+    m_ui->name_label->setTextTemplate("**Socket " + QString::number(socket_index + 1) + "**: %1");
+    m_ui->name_label->setText(QString::fromStdString(socket.name));
+    m_ui->description_label->setElideMode(Qt::ElideRight);
 
     if (!socket.description.empty())
     {

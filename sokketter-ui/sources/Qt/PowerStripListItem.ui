@@ -18,7 +18,7 @@
   </property>
   <property name="minimumSize">
    <size>
-    <width>360</width>
+    <width>0</width>
     <height>70</height>
    </size>
   </property>
@@ -36,7 +36,7 @@
     <number>20</number>
    </property>
    <property name="sizeConstraint">
-    <enum>QLayout::SetFixedSize</enum>
+    <enum>QLayout::SetDefaultConstraint</enum>
    </property>
    <property name="leftMargin">
     <number>5</number>
@@ -130,7 +130,7 @@
        </spacer>
       </item>
       <item>
-       <widget class="QLabel" name="name_label">
+       <widget class="ElidingLabel" name="name_label">
         <property name="sizePolicy">
          <sizepolicy hsizetype="Expanding" vsizetype="Preferred">
           <horstretch>0</horstretch>
@@ -148,7 +148,7 @@
        </widget>
       </item>
       <item>
-       <widget class="QLabel" name="type_n_address_label">
+       <widget class="ElidingLabel" name="type_n_address_label">
         <property name="enabled">
          <bool>false</bool>
         </property>
@@ -190,13 +190,18 @@
  </widget>
  <customwidgets>
   <customwidget>
+   <class>ElidingLabel</class>
+   <extends>QLabel</extends>
+   <header location="global">ElidingLabel.h</header>
+  </customwidget>
+  <customwidget>
    <class>QLedLabel</class>
    <extends>QLabel</extends>
    <header location="global">QLedLabel.h</header>
   </customwidget>
   <customwidget>
    <class>SubLabel</class>
-   <extends>QLabel</extends>
+   <extends>ElidingLabel</extends>
    <header>SubLabel.h</header>
   </customwidget>
  </customwidgets>

@@ -80,6 +80,13 @@ MainWindow::MainWindow(QWidget *parent)
     m_ui->setupUi(this);
 
     /**
+     * @brief long texts are shortened with an ellipsis instead of widening the window: the device
+     * name in the socket page subtitle and the MCP server status in the settings.
+     */
+    m_ui->socket_list_device_label->setElideMode(Qt::ElideRight);
+    m_ui->settings_mcp_server_status_label->setElideMode(Qt::ElideRight);
+
+    /**
      * @brief a single worker keeps device network I/O off the UI thread and serialized, matching
      * the device's single-session nature.
      */
@@ -361,7 +368,8 @@ auto MainWindow::onNewPowerStripReceived(
 
             const auto &size_hint = existing_item->sizeHint();
             row_item->setSizeHint(
-                QSize(std::max(size_hint.width(), visible_width), size_hint.height()));
+                QSize(std::max(existing_item->minimumSizeHint().width(), visible_width),
+                    size_hint.height()));
         }
         else
         {
@@ -386,7 +394,8 @@ auto MainWindow::onNewPowerStripReceived(
             auto *item = new QListWidgetItem();
             const auto &size_hint = power_strip_item->sizeHint();
             item->setSizeHint(
-                QSize(std::max(size_hint.width(), visible_width), size_hint.height()));
+                QSize(std::max(power_strip_item->minimumSizeHint().width(), visible_width),
+                    size_hint.height()));
 
             list_widget->insertItem(row, item);
             list_widget->setItemWidget(item, power_strip_item);
@@ -528,8 +537,9 @@ auto MainWindow::redraw_device_list() -> void
                 widget->setMaximumHeight(visible_height);
 
                 const auto &size_hint = widget->sizeHint();
-                list_widget->setSizeHint(QSize(std::max(size_hint.width(), visible_width),
-                    std::max(size_hint.height(), visible_height)));
+                list_widget->setSizeHint(
+                    QSize(std::max(widget->minimumSizeHint().width(), visible_width),
+                        std::max(size_hint.height(), visible_height)));
             }
             else if (qobject_cast<PowerStripListItem *>(widget))
             {
@@ -537,7 +547,8 @@ auto MainWindow::redraw_device_list() -> void
 
                 const auto &size_hint = widget->sizeHint();
                 list_widget->setSizeHint(
-                    QSize(std::max(size_hint.width(), visible_width), size_hint.height()));
+                    QSize(std::max(widget->minimumSizeHint().width(), visible_width),
+                        size_hint.height()));
             }
         }
     }
@@ -575,7 +586,7 @@ auto MainWindow::repopulate_socket_list() -> void
         const auto &size_hint = socket_item->sizeHint();
 
         auto *item = new QListWidgetItem();
-        item->setSizeHint(QSize(size_hint.width(), size_hint.height()));
+        item->setSizeHint(QSize(socket_item->minimumSizeHint().width(), size_hint.height()));
 
         m_ui->socket_list_widget->addItem(item);
         m_ui->socket_list_widget->setItemWidget(item, socket_item);
@@ -699,8 +710,8 @@ auto MainWindow::redraw_socket_list() -> void
             widget->setMaximumWidth(visible_width);
 
             const auto &size_hint = widget->sizeHint();
-            list_widget->setSizeHint(
-                QSize(std::max(size_hint.width(), visible_width), size_hint.height()));
+            list_widget->setSizeHint(QSize(
+                std::max(widget->minimumSizeHint().width(), visible_width), size_hint.height()));
         }
     }
 }
@@ -783,8 +794,8 @@ auto MainWindow::redraw_configure_list() -> void
             widget->setMaximumWidth(visible_width);
 
             const auto &size_hint = widget->sizeHint();
-            list_widget->setSizeHint(
-                QSize(std::max(size_hint.width(), visible_width), size_hint.height()));
+            list_widget->setSizeHint(QSize(
+                std::max(widget->minimumSizeHint().width(), visible_width), size_hint.height()));
         }
     }
 }
@@ -992,7 +1003,7 @@ auto MainWindow::initialize_settings_page() -> void
         QString::fromStdString(sokketter::storage_path().string()));
 
     QObject::connect(m_ui->settings_open_data_label, &ClickableLabel::clicked, [this]() {
-        const QString &path = m_ui->settings_data_path_label->text();
+        const QString path = m_ui->settings_data_path_label->fullText();
         QFileInfo pathInfo(path);
 
         if (!pathInfo.exists())
@@ -1151,14 +1162,10 @@ auto MainWindow::initialize_mcp_server_settings() -> void
         });
 
     /**
-     * @brief the status label is single-line, so the full text is mirrored into its tooltip in
-     * case it is cut off.
+     * @brief the status label is single-line; while it is shortened, its tooltip shows all of it.
      */
     QObject::connect(m_mcp_server_controller, &mcp_server_controller::status_changed, this,
-        [this](const QString &status) {
-            m_ui->settings_mcp_server_status_label->setText(status);
-            m_ui->settings_mcp_server_status_label->setToolTip(status);
-        });
+        [this](const QString &status) { m_ui->settings_mcp_server_status_label->setText(status); });
 }
 
 auto MainWindow::initialize_about_page() -> void
