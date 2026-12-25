@@ -31,7 +31,13 @@ fi
 # Copy file to udev directory.
 #
 CURRENT_DIRECTORY=$(dirname "$0")
-cp "$CURRENT_DIRECTORY/101-sokketter.rules" "$DIRECTORY"
+cp "$CURRENT_DIRECTORY/60-sokketter.rules" "$DIRECTORY"
+
+#
+# Remove the rule file installed by older versions: its name sorted it before
+# 50-udev-default.rules, which overrode the access mode it set.
+#
+rm -f "$DIRECTORY/101-sokketter.rules"
 
 #
 # Restart udev service to load new rules.
