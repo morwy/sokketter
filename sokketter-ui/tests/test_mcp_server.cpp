@@ -488,6 +488,30 @@ TEST_F(mcp_server_test, restart_moves_the_server_to_the_new_port)
     EXPECT_TRUE(probe.listen(QHostAddress::LocalHost, old_port));
 }
 
+TEST_F(mcp_server_test, starting_on_the_current_port_keeps_the_server_as_it_is)
+{
+    /**
+     * Started again from the event loop between two requests of one kept-alive connection: the
+     * call succeeds, and the connection is neither closed nor moved.
+     */
+    bool is_started = false;
+    QTimer::singleShot(
+        300, &m_server, [this, &is_started]() { is_started = m_server.start(m_port); });
+
+    const auto [first, second] = run_client([port = m_port]() {
+        test_client client(port);
+        const auto first_id = client.call(make_rpc(1, "ping"))["id"];
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        return std::make_pair(first_id, client.call(make_rpc(2, "ping"))["id"]);
+    });
+
+    EXPECT_TRUE(is_started) << m_server.error_string().toStdString();
+    EXPECT_TRUE(m_server.is_running());
+    EXPECT_EQ(m_server.port(), m_port);
+    EXPECT_EQ(first, 1);
+    EXPECT_EQ(second, 2);
+}
+
 TEST_F(mcp_server_test, stop_closes_open_connections)
 {
     /**

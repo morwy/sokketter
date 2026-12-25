@@ -144,8 +144,9 @@ public:
     auto register_tool(mcp_tool tool) -> void;
 
     /**
-     * @brief starts listening on 127.0.0.1:port and [::1]:port (if IPv6 is available); restarts
-     * the server if it is already running.
+     * @brief starts listening on 127.0.0.1:port and [::1]:port (if IPv6 is available). A running
+     * server is moved to the new port only if it can be opened, otherwise it keeps serving on its
+     * current one; one already listening on the requested port is left as it is.
      * @return true in case of success, false otherwise (see error_string()).
      */
     auto start(uint16_t port) -> bool;

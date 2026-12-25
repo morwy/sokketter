@@ -105,6 +105,14 @@ auto http_server::open_listeners(uint16_t port) -> std::vector<QTcpServer *>
 auto http_server::start(uint16_t port) -> bool
 {
     /**
+     * @brief the port is in use by this very server, so opening it again could only fail.
+     */
+    if (port != 0 && is_running() && port == this->port())
+    {
+        return true;
+    }
+
+    /**
      * @brief open the new listeners before touching the current ones: if the port cannot be
      * opened (e.g. it is taken), a running server keeps serving on its old port instead of
      * leaving the client without any way back.

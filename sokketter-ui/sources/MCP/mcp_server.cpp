@@ -164,9 +164,6 @@ namespace {
     }
 
     /**
-     * @brief the params of a JSON-RPC message, without copying them.
-     */
-    /**
      * @param keep_open false closes the connection after the response.
      */
     auto make_http_response(int status, const QByteArray &reason, const QByteArray &content_type,
@@ -183,6 +180,9 @@ namespace {
         return response;
     }
 
+    /**
+     * @brief the params of a JSON-RPC message, without copying them.
+     */
     auto params_of(const nlohmann::json &message) -> const nlohmann::json &
     {
         static const auto empty = nlohmann::json::object();

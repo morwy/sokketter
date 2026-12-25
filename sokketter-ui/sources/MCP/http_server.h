@@ -143,7 +143,8 @@ public:
 
     /**
      * @brief starts listening on 127.0.0.1:port and [::1]:port (if IPv6 is available), port 0
-     * picking a free one. A running server is moved to the new port only if it can be opened.
+     * picking a free one. A running server is moved to the new port only if it can be opened; one
+     * already listening on the requested port is left as it is.
      * @return true in case of success, false otherwise (see error_string()).
      */
     auto start(uint16_t port) -> bool;
