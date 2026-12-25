@@ -1339,10 +1339,10 @@ class Build:
         os.chmod(os.path.join(icons_folder, "sokketter-icon.png"), 0o644)
 
         shutil.copy(
-            os.path.join(self.workspace, "udev-rules", "101-sokketter.rules"),
-            os.path.join(udev_rules_folder, "101-sokketter.rules"),
+            os.path.join(self.workspace, "udev-rules", "60-sokketter.rules"),
+            os.path.join(udev_rules_folder, "60-sokketter.rules"),
         )
-        os.chmod(os.path.join(udev_rules_folder, "101-sokketter.rules"), 0o644)
+        os.chmod(os.path.join(udev_rules_folder, "60-sokketter.rules"), 0o644)
 
         package_depends = self.__compute_linux_deb_depends(
             [
