@@ -471,6 +471,8 @@ auto MainWindow::onNewPowerStripReceived(
     redraw_device_list();
 
     list_widget->setUpdatesEnabled(true);
+
+    sync_socket_page_connection();
 }
 
 auto MainWindow::onNewStatusReceived(sokketter::enumeration_status status, quint64 generation)
@@ -726,6 +728,56 @@ auto MainWindow::run_device_task(std::function<bool()> work, std::function<void(
         });
 
     watcher->setFuture(QtConcurrent::run(&m_device_pool, std::move(work)));
+}
+
+auto MainWindow::report_device_operation_failure(
+    const std::shared_ptr<sokketter::power_strip> &device, const QString &text) -> void
+{
+    SPDLOG_LOGGER_WARN(APP_LOGGER, "{}: {}", device->to_string(), text.toStdString());
+
+    /**
+     * @brief a failure does not say why it happened: the device may be unreachable or, if it has a
+     * password, may have rejected it, so the hint names both where both are possible.
+     */
+    const auto authentication_type = device->configuration().authentication.type;
+    const bool has_password =
+        authentication_type != sokketter::power_strip_authentication_type::NONE &&
+        authentication_type != sokketter::power_strip_authentication_type::UNKNOWN;
+    const QString hint = has_password
+                             ? "Check that the device is connected and that its password is "
+                               "correct; it is searched for again now."
+                             : "Check that the device is connected; it is searched for again now.";
+
+    /**
+     * @brief window-modal and opened without blocking, so that the device search below runs while
+     * the message is shown.
+     */
+    auto *message_box = new QMessageBox(QMessageBox::Warning, "Device operation failed",
+        text + "\n" + hint, QMessageBox::Ok, this);
+    message_box->setAttribute(Qt::WA_DeleteOnClose);
+    message_box->open();
+
+    /**
+     * @brief a failed operation does not tell whether the device is gone (a rejected password
+     * fails as well), so the device is not marked as disconnected here: a search finds out, and
+     * sync_socket_page_connection() then updates the open socket page.
+     */
+    repopulate_device_list();
+}
+
+auto MainWindow::sync_socket_page_connection() -> void
+{
+    if (m_device == nullptr || m_ui->stackedWidget->currentWidget() != m_ui->socket_list_page)
+    {
+        return;
+    }
+
+    if (m_ui->socket_list_widget->isEnabled() != m_device->is_connected())
+    {
+        SPDLOG_LOGGER_DEBUG(APP_LOGGER, "{} is {} now; updating its socket page.",
+            m_device->to_string(), m_device->is_connected() ? "connected" : "disconnected");
+        repopulate_socket_list();
+    }
 }
 
 auto MainWindow::redraw_socket_list() -> void
@@ -1440,8 +1492,16 @@ auto MainWindow::onSocketClicked(QListWidgetItem *item) -> void
     QPointer<SocketListItem> guard(socket_item);
     socket_item->setEnabled(false);
 
+    /**
+     * @brief switch to the opposite of the shown state; reading the state from the device first,
+     * as toggle() does, costs another request, which against an unreachable device is another
+     * timeout. toggle() is used only while the state was not read yet.
+     */
+    const std::optional<bool> shown_state = socket_item->state();
+    auto new_state = std::make_shared<bool>(false);
+
     run_device_task(
-        [device, index]() -> bool {
+        [device, index, shown_state, new_state]() -> bool {
             const auto socket_opt = device->socket(index);
             if (!socket_opt.has_value())
             {
@@ -1450,22 +1510,36 @@ auto MainWindow::onSocketClicked(QListWidgetItem *item) -> void
             }
 
             const auto &socket = socket_opt->get();
-            if (!socket.toggle())
+            const bool is_switched =
+                shown_state.has_value() ? socket.power(!*shown_state) : socket.toggle();
+            if (!is_switched)
             {
                 SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed toggling a socket!");
+                return false;
             }
 
-            return socket.is_powered_on();
+            *new_state = socket.is_powered_on();
+            return true;
         },
-        [this, guard, device](bool state) {
+        [this, guard, device, index, new_state](bool is_switched) {
+            /**
+             * @brief on failure the shown state is kept: the device was not switched, and asking
+             * it for the state again would only wait for another timeout.
+             */
+            if (!is_switched && m_device == device)
+            {
+                report_device_operation_failure(
+                    device, QString("Socket %1 could not be switched.").arg(index + 1));
+            }
+
             if (guard == nullptr)
             {
                 return;
             }
 
-            if (m_device == device)
+            if (is_switched && m_device == device)
             {
-                guard->set_state(state);
+                guard->set_state(*new_state);
             }
 
             guard->setEnabled(true);
@@ -1494,8 +1568,12 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
     auto device = m_device;
     QPointer<SocketListItem> guard(item);
 
-    run_device_task(
-        [device, socket_index]() -> bool {
+    /**
+     * @brief powers the socket on or off; on success stores the state read back, on failure keeps
+     * the shown state, as the device was not switched.
+     */
+    auto power_socket = [device, socket_index](bool on, std::shared_ptr<bool> state) {
+        return [device, socket_index, on, state]() -> bool {
             const auto socket_opt = device->socket(socket_index);
             if (!socket_opt.has_value())
             {
@@ -1504,42 +1582,72 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
             }
 
             const auto &socket = socket_opt->get();
-            socket.power(false);
-            return socket.is_powered_on();
-        },
-        [this, guard, device, socket_index, reset_msec, operation](bool state) {
-            if (guard != nullptr && m_device == device)
+            if (!socket.power(on))
             {
-                guard->set_state(state);
+                SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed powering a socket {}!", on ? "on" : "off");
+                return false;
             }
 
-            QTimer::singleShot(reset_msec, this, [this, guard, device, socket_index, operation]() {
-                run_device_task(
-                    [device, socket_index]() -> bool {
-                        const auto socket_opt = device->socket(socket_index);
-                        if (!socket_opt.has_value())
-                        {
-                            return false;
-                        }
+            *state = socket.is_powered_on();
+            return true;
+        };
+    };
 
-                        const auto &socket = socket_opt->get();
-                        socket.power(true);
-                        return socket.is_powered_on();
-                    },
-                    [this, guard, device, operation](bool restored_state) {
-                        operation->end();
+    auto off_state = std::make_shared<bool>(false);
+    run_device_task(power_socket(false, off_state),
+        [this, guard, device, socket_index, reset_msec, operation, power_socket, off_state](
+            bool is_switched) {
+            if (!is_switched)
+            {
+                /**
+                 * @brief without powering off there is nothing to restore: the reset ends here.
+                 */
+                operation->end();
 
-                        if (guard != nullptr && m_device == device)
-                        {
-                            guard->set_state(restored_state);
-                        }
+                if (m_device == device)
+                {
+                    report_device_operation_failure(
+                        device, QString("Socket %1 could not be reset.").arg(socket_index + 1));
+                }
 
-                        if (guard != nullptr)
-                        {
-                            emit toggleResetButton(guard, true);
-                        }
-                    });
-            });
+                if (guard != nullptr)
+                {
+                    emit toggleResetButton(guard, true);
+                }
+                return;
+            }
+
+            if (guard != nullptr && m_device == device)
+            {
+                guard->set_state(*off_state);
+            }
+
+            QTimer::singleShot(
+                reset_msec, this, [this, guard, device, socket_index, operation, power_socket]() {
+                    auto on_state = std::make_shared<bool>(false);
+                    run_device_task(power_socket(true, on_state),
+                        [this, guard, device, socket_index, operation, on_state](bool is_restored) {
+                            operation->end();
+
+                            if (!is_restored && m_device == device)
+                            {
+                                report_device_operation_failure(device,
+                                    QString("Socket %1 was powered off but could not be powered "
+                                            "on again.")
+                                        .arg(socket_index + 1));
+                            }
+
+                            if (is_restored && guard != nullptr && m_device == device)
+                            {
+                                guard->set_state(*on_state);
+                            }
+
+                            if (guard != nullptr)
+                            {
+                                emit toggleResetButton(guard, true);
+                            }
+                        });
+                });
         });
 }
 
