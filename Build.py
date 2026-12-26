@@ -818,8 +818,9 @@ class Build:
             # with "Resource temporarily unavailable" on macOS CI runners.
             (staging / ".metadata_never_index").touch()
 
-            # Copy application
-            shutil.copytree(app, staging / app.name)
+            # Copy the application keeping the framework symlinks: following them
+            # would duplicate the Qt frameworks and break the bundle signature.
+            shutil.copytree(app, staging / app.name, symlinks=True)
             shutil.copy(cli_path, staging / pathlib.Path(cli_path).name)
 
             # Applications symlink
