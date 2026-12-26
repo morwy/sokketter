@@ -1946,6 +1946,9 @@ Filename: "{{app}}\\sokketter.exe"; Description: "{{cm:LaunchProgram,sokketter}}
                 app_filepath,
             ]
             self.__execute_command(packing_command)
+            # Keep the CLI's reverse-DNS signing identifier (set at build time in
+            # sokketter-cli/CMakeLists.txt): without it, macOS 27 hides the MAC
+            # addresses the CLI needs to identify LAN power strips.
             self.__execute_command(
                 [
                     "codesign",
@@ -1953,6 +1956,8 @@ Filename: "{{app}}\\sokketter.exe"; Description: "{{cm:LaunchProgram,sokketter}}
                     "--sign",
                     "-",
                     "--timestamp=none",
+                    "--identifier",
+                    "io.github.morwy.sokketter-cli",
                     cli_filepath,
                 ]
             )
