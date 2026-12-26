@@ -74,6 +74,23 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${CLI_INCLUDE_DIRS})
 sokketter_set_output_directories(${PROJECT_NAME})
 
 #
+# Sign the CLI with a reverse-DNS identifier on macOS.
+#
+# @attention macOS 27 hides other hosts' MAC addresses (empty ARP table, 02:00:00:00:00:00 from a
+# routing-socket lookup) from binaries whose code signature has no reverse-DNS identifier. The
+# linker's ad-hoc signature uses "<file name>-<hash>", so without this step the CLI cannot identify
+# LAN power strips. The GUI gets its identifier from its bundle's Info.plist.
+#
+if(PLATFORM_OS_MACOS)
+    set(SOKKETTER_CLI_SIGNING_IDENTIFIER "io.github.morwy.sokketter-cli")
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND codesign --force --sign - --timestamp=none
+                --identifier ${SOKKETTER_CLI_SIGNING_IDENTIFIER} $<TARGET_FILE:${PROJECT_NAME}>
+        COMMENT "Signing ${PROJECT_NAME} as ${SOKKETTER_CLI_SIGNING_IDENTIFIER}"
+        VERBATIM)
+endif()
+
+#
 # Link with sokketter dependencies.
 #
 target_link_libraries(${PROJECT_NAME} PRIVATE Threads::Threads ${SOKKETTER_LIBRARIES})
