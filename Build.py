@@ -24,6 +24,7 @@ import glob
 import logging
 import os
 import pathlib
+import plistlib
 import re
 import shutil
 import subprocess
@@ -1472,6 +1473,40 @@ exit 0
             )
         self.logger.info("Linux UI Debian package validation completed successfully.")
 
+    def __validate_macos_app_bundle(self, app_path: str) -> None:
+        """
+        Validate that macdeployqt deployed the Qt frameworks into the application bundle.
+
+        macdeployqt exits successfully even when it cannot find the bundle binary, and then
+        deploys only the plugins, leaving an application that cannot start without Qt.
+        """
+        app = pathlib.Path(app_path)
+        self.logger.info("Validating macOS application bundle: %s", app)
+
+        with open(app / "Contents" / "Info.plist", "rb") as info_file:
+            executable_name = plistlib.load(info_file).get(
+                "CFBundleExecutable", ""
+            )
+        executable = app / "Contents" / "MacOS" / executable_name
+        if not executable_name or not executable.is_file():
+            raise FileNotFoundError(
+                f"CFBundleExecutable '{executable_name}' does not exist in "
+                f"{executable.parent}."
+            )
+
+        frameworks = app / "Contents" / "Frameworks"
+        missing = [
+            framework
+            for framework in ("QtCore", "QtGui", "QtWidgets")
+            if not (frameworks / f"{framework}.framework").is_dir()
+        ]
+        if missing:
+            raise FileNotFoundError(
+                f"Qt frameworks were not deployed to {frameworks}: {', '.join(missing)}."
+            )
+
+        self.logger.info("macOS application bundle validation completed successfully.")
+
     def __package_linux_app_image(self, sokketter_ui_folder, sokketter_ui_zip_folder):
         sokketter_app_image_folder = os.path.join(
             self.temp_binary_output_dir, "sokketter.AppImage"
@@ -1898,6 +1933,7 @@ Filename: "{{app}}\\sokketter.exe"; Description: "{{cm:LaunchProgram,sokketter}}
                 "-verbose=2",
             ]
             self.__execute_command(packing_command)
+            self.__validate_macos_app_bundle(app_filepath)
 
             packing_command = [
                 "codesign",
