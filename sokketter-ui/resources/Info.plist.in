@@ -9,13 +9,13 @@
 		<string>APPL</string>
 
 		<key>CFBundleName</key>
-		<string>@PROJECT_NAME@</string>
+		<string>sokketter</string>
 
 		<key>CFBundleIdentifier</key>
 		<string>io.github.morwy.sokketter</string>
 
 		<key>CFBundleExecutable</key>
-		<string>@PROJECT_NAME@</string>
+		<string>sokketter</string>
 
 		<key>CFBundleVersion</key>
 		<string>@SOKKETTER_VERSION_FULL@</string>
