@@ -498,7 +498,8 @@ TEST(cli_subcommand_tests, list_include_device_types_rejects_empty_value)
 
     ASSERT_EQ(return_code, EXIT_FAILURE);
     ASSERT_EQ(out, "Listing available devices...\n");
-    ASSERT_EQ(err, "No device types were specified. Available types are: USB, ETHERNET, LAN.\n");
+    ASSERT_EQ(err,
+        "Empty device type in --include-device-types. Available types are: USB, ETHERNET, LAN.\n");
 }
 
 TEST(cli_subcommand_tests, list_include_device_types_rejects_unknown_token_in_list)
