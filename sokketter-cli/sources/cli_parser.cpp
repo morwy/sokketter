@@ -135,8 +135,9 @@ namespace {
      * subcommands into a bit-flag mask.
      *
      * @attention tokens are split on comma, whitespace-trimmed and matched case-insensitively;
-     * empty tokens (including a trailing comma) and unknown tokens are rejected with identical
-     * error text on stderr, so both subcommands report the same diagnostics.
+     * empty tokens (including an empty value and a trailing comma) and unknown tokens are
+     * rejected with identical error text on stderr, so both subcommands report the same
+     * diagnostics.
      * @attention returns false when the value is malformed; selected_types is then unspecified.
      */
     auto parse_device_types(const std::string &raw_value,
@@ -181,20 +182,14 @@ namespace {
         }
 
         /**
-         * @attention getline never yields a final empty token when the value ends with a
-         * comma, so a trailing comma must be rejected explicitly.
+         * @attention getline yields no token at all for an empty value and no final empty token
+         * when the value ends with a comma, so both must be rejected explicitly, with the same
+         * diagnostic as any other empty token.
          */
-        if (!raw_value.empty() && raw_value.back() == ',')
+        if (raw_value.empty() || raw_value.back() == ',')
         {
             std::cerr << "Empty device type in --include-device-types."
                       << device_type_error_suffix() << std::endl;
-            return false;
-        }
-
-        if (selected_types == sokketter::power_strip_type::UNKNOWN)
-        {
-            std::cerr << "No device types were specified." << device_type_error_suffix()
-                      << std::endl;
             return false;
         }
 
