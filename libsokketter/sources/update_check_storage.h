@@ -6,32 +6,29 @@
 #include "../include/libsokketter.h"
 
 #include <filesystem>
+#include <string>
 
 /**
- * @brief persists the result of the latest background update check to disk.
+ * @brief reads and writes the cached result of the latest update check.
  */
-class update_check_storage
-{
-public:
+namespace update_check_storage {
     struct cached_status
     {
         sokketter::update_check_status status;
         std::string latest_version;
     };
 
-    update_check_storage() = default;
-    ~update_check_storage() = default;
+    /**
+     * @brief the cached result, or an empty one if there is no readable cache.
+     */
+    auto load() -> cached_status;
 
-    auto get() const -> cached_status;
-    auto set(const cached_status &value) -> void;
+    /**
+     * @brief replaces the cache with the given result.
+     */
+    auto save(const cached_status &value) -> bool;
 
-    auto save() const -> void;
-    auto load() -> void;
-
-    auto path() const -> std::filesystem::path;
-
-private:
-    cached_status m_result;
-};
+    auto path() -> std::filesystem::path;
+} // namespace update_check_storage
 
 #endif // UPDATE_CHECK_STORAGE_H

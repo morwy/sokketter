@@ -407,14 +407,14 @@ namespace mcp_ui {
 
         if (const auto *power_strip = qobject_cast<PowerStripListItem *>(row_widget))
         {
-            const auto &configuration = power_strip->configuration();
+            const auto &info = power_strip->info();
             description["kind"] = "power_strip";
-            description["id"] = configuration.id;
-            description["name"] = configuration.name;
-            description["description"] = configuration.description;
-            description["type"] = sokketter::power_strip_type_to_string(configuration.type);
-            description["authentication"] = sokketter::power_strip_authentication_type_to_string(
-                configuration.authentication.type);
+            description["id"] = info.id;
+            description["name"] = info.settings.name;
+            description["description"] = info.settings.description;
+            description["type"] = info.model;
+            description["authentication"] =
+                sokketter::power_strip_authentication_type_to_string(info.authentication);
 
             const auto state = power_strip->state();
             description["connected"] = state.has_value() ? json(state.value()) : json(nullptr);

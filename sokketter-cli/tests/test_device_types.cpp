@@ -1,5 +1,6 @@
 #include "cli_parser.h"
 #include "libsokketter.h"
+#include "socket_status_text.h"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -28,32 +29,24 @@ namespace {
     }
 
     /**
-     * @brief mirrors the CLI's visible_devices(): enumerate through the library with the given
-     * filter, then apply the client-side visibility rule (TEST_DEVICE stays visible regardless).
+     * @brief the buses a CLI --include-device-types selection searches.
+     */
+    sokketter::device_filter bus_filter(bool usb, bool ethernet)
+    {
+        sokketter::device_filter filter;
+        filter.usb = usb;
+        filter.ethernet = ethernet;
+        return filter;
+    }
+
+    /**
+     * @brief the devices the CLI lists for the given selection, in its order: the library returns
+     * the strips the filter includes, fake strips always.
      */
     std::vector<std::shared_ptr<sokketter::power_strip>> visible_devices_like_cli(
-        const sokketter::power_strip_type &included_types)
+        const sokketter::device_filter &filter)
     {
-        using underlying_type = std::underlying_type_t<sokketter::power_strip_type>;
-
-        sokketter::device_filter filter;
-        filter.included_types = included_types;
-
-        std::vector<std::shared_ptr<sokketter::power_strip>> visible;
-        for (const auto &device : sokketter::devices(filter))
-        {
-            const auto device_type = static_cast<underlying_type>(device->configuration().type);
-            const auto test_device_type =
-                static_cast<underlying_type>(sokketter::power_strip_type::TEST_DEVICE);
-
-            if (device_type == test_device_type
-                || (device_type & static_cast<underlying_type>(included_types)) != 0)
-            {
-                visible.push_back(device);
-            }
-        }
-
-        return visible;
+        return sokketter::devices(filter);
     }
 
     /**
@@ -62,7 +55,7 @@ namespace {
      */
     std::shared_ptr<sokketter::power_strip> cli_device_at_index(const size_t index)
     {
-        const auto visible = visible_devices_like_cli(sokketter::power_strip_type::USB_DEVICES);
+        const auto visible = visible_devices_like_cli(bus_filter(true, false));
 
         if (index == 0 || index > visible.size())
         {
@@ -93,8 +86,7 @@ namespace {
 
         for (const auto index : indices)
         {
-            const auto &socket = device->sockets().at(index - 1);
-            output << "  Socket " << index << ": " << socket.to_string() << "\n";
+            output << "  Socket " << index << ": " << socket_status_text(device, index - 1) << "\n";
         }
 
         return output.str();
@@ -193,8 +185,9 @@ TEST(cli_device_type_tests, power_include_device_types_ethernet_keeps_test_devic
         GTEST_SKIP() << "no fake device is available";
     }
 
-    std::vector<std::string> arguments = {"sokketter-cli", "power", "status", "--device-with-serial",
-        device->configuration().id, "--include-device-types", "ethernet", "--sockets", "1"};
+    std::vector<std::string> arguments = {"sokketter-cli", "power", "status",
+        "--device-with-serial", device->info().id, "--include-device-types", "ethernet",
+        "--sockets", "1"};
     std::vector<char *> args;
     for (auto &argument : arguments)
     {
@@ -690,16 +683,10 @@ TEST(cli_device_type_tests, serial_outside_device_type_selection_is_not_found)
      * serial must be reported as not found. A real ethernet device would match the selection and
      * be powered for real, so it must not be used here.
      */
-    using underlying_type = std::underlying_type_t<sokketter::power_strip_type>;
-    const auto usb_mask = static_cast<underlying_type>(sokketter::power_strip_type::USB_DEVICES);
-
     std::shared_ptr<sokketter::power_strip> real_usb_device;
-    for (const auto &device : visible_devices_like_cli(sokketter::power_strip_type::ALL_DEVICES))
+    for (const auto &device : visible_devices_like_cli(bus_filter(true, true)))
     {
-        const auto device_type = static_cast<underlying_type>(device->configuration().type);
-
-        if (device_type != static_cast<underlying_type>(sokketter::power_strip_type::TEST_DEVICE)
-            && (device_type & usb_mask) != 0)
+        if (device->info().bus == sokketter::device_bus::USB)
         {
             real_usb_device = device;
             break;
@@ -711,8 +698,9 @@ TEST(cli_device_type_tests, serial_outside_device_type_selection_is_not_found)
         GTEST_SKIP() << "no real USB device is attached";
     }
 
-    std::vector<std::string> arguments = {"sokketter-cli", "power", "status", "--device-with-serial",
-        real_usb_device->configuration().id, "--include-device-types", "ethernet", "--sockets", "1"};
+    std::vector<std::string> arguments = {"sokketter-cli", "power", "status",
+        "--device-with-serial", real_usb_device->info().id, "--include-device-types", "ethernet",
+        "--sockets", "1"};
     std::vector<char *> args;
     for (auto &argument : arguments)
     {
@@ -730,6 +718,5 @@ TEST(cli_device_type_tests, serial_outside_device_type_selection_is_not_found)
 
     ASSERT_EQ(return_code, EXIT_FAILURE);
     ASSERT_EQ(out, "");
-    ASSERT_EQ(err,
-        "No device was found for serial \"" + real_usb_device->configuration().id + "\".\n");
+    ASSERT_EQ(err, "No device was found for serial \"" + real_usb_device->info().id + "\".\n");
 }

@@ -398,20 +398,20 @@ auto MainWindow::onNewPowerStripReceived(
     for (int row = 0; row < static_cast<int>(power_strips.size()); ++row)
     {
         const auto &power_strip = power_strips[static_cast<size_t>(row)];
+        const auto power_strip_info = power_strip->info();
 
         auto *row_item = list_widget->item(row);
         auto *hosted_widget = row_item != nullptr ? list_widget->itemWidget(row_item) : nullptr;
         auto *existing_item = qobject_cast<PowerStripListItem *>(hosted_widget);
 
-        if (existing_item != nullptr
-            && existing_item->configuration().id == power_strip->configuration().id)
+        if (existing_item != nullptr && existing_item->info().id == power_strip_info.id)
         {
             /**
              * @brief same device at the same row: update the displayed fields and connectivity
              * without touching the widget structure.
              */
-            existing_item->configure(power_strip->configuration());
-            existing_item->set_state(power_strip->is_connected());
+            existing_item->configure(power_strip_info);
+            existing_item->set_state(power_strip_info.is_connected);
             existing_item->setMaximumWidth(visible_width);
 
             const auto &size_hint = existing_item->sizeHint();
@@ -435,9 +435,9 @@ auto MainWindow::onNewPowerStripReceived(
                 delete row_item;
             }
 
-            auto *power_strip_item = new PowerStripListItem(power_strip->configuration());
+            auto *power_strip_item = new PowerStripListItem(power_strip_info);
             power_strip_item->setMaximumWidth(visible_width);
-            power_strip_item->set_state(power_strip->is_connected());
+            power_strip_item->set_state(power_strip_info.is_connected);
 
             auto *item = new QListWidgetItem();
             const auto &size_hint = power_strip_item->sizeHint();
@@ -515,21 +515,8 @@ auto MainWindow::repopulate_device_list() -> void
     auto &settings = app_settings_storage::instance().get();
 
     sokketter::device_filter filter;
-    filter.included_types = sokketter::power_strip_type::UNKNOWN;
-
-    if (settings.is_usb_devices_allowed)
-    {
-        filter.included_types = static_cast<sokketter::power_strip_type>(
-            static_cast<int>(filter.included_types) |
-            static_cast<int>(sokketter::power_strip_type::USB_DEVICES));
-    }
-
-    if (settings.is_ethernet_devices_allowed)
-    {
-        filter.included_types = static_cast<sokketter::power_strip_type>(
-            static_cast<int>(filter.included_types) |
-            static_cast<int>(sokketter::power_strip_type::ETHERNET_DEVICES));
-    }
+    filter.usb = settings.is_usb_devices_allowed;
+    filter.ethernet = settings.is_ethernet_devices_allowed;
 
     /**
      * @brief each request carries its generation into its status callback, so that only the
@@ -542,7 +529,7 @@ auto MainWindow::repopulate_device_list() -> void
      * the stored devices (as offline) and reports the completion, so that the saved devices stay
      * listed and the enumeration ends.
      */
-    sokketter::devices(filter,
+    sokketter::start_device_search(filter,
         std::bind(&MainWindow::new_devices_received, this, std::placeholders::_1),
         [this, generation](
             sokketter::enumeration_status status) { new_status_received(status, generation); });
@@ -609,19 +596,18 @@ auto MainWindow::repopulate_socket_list() -> void
         m_ui->socket_list_widget->takeItem(0);
     }
 
-    const auto device_configuration = m_device->configuration();
+    const auto device_info = m_device->info();
 
     m_ui->socket_list_device_label->setText(
-        "of " + QString::fromStdString(device_configuration.name));
+        "of " + QString::fromStdString(device_info.settings.name));
 
-    const auto &sockets = m_device->sockets();
-    const bool is_connected = m_device->is_connected();
+    const auto &sockets = device_info.settings.sockets;
+    const bool is_connected = device_info.is_connected;
     for (size_t socket_index = 0; socket_index < sockets.size(); socket_index++)
     {
         const auto &socket = sockets[socket_index];
 
-        auto *socket_item =
-            new SocketListItem(device_configuration, socket.configuration(), socket_index);
+        auto *socket_item = new SocketListItem(device_info, socket, socket_index);
         socket_item->setEnabled(is_connected);
         if (is_connected)
         {
@@ -699,11 +685,11 @@ auto MainWindow::refresh_socket_states_async() -> void
 
     watcher->setFuture(QtConcurrent::run(&m_device_pool, [device]() {
         socket_states states;
-        const auto &sockets = device->sockets();
-        states.reserve(sockets.size());
-        for (const auto &socket : sockets)
+        const size_t socket_count = device->info().settings.sockets.size();
+        states.reserve(socket_count);
+        for (size_t socket = 0; socket < socket_count; socket++)
         {
-            states.push_back(socket.power_state());
+            states.push_back(device->power_state(socket).is_on);
         }
         return states;
     }));
@@ -741,7 +727,7 @@ auto MainWindow::report_device_operation_failure(
      * @brief a failure does not say why it happened: the device may be unreachable or, if it has a
      * password, may have rejected it, so the hint names both where both are possible.
      */
-    const auto authentication_type = device->configuration().authentication.type;
+    const auto authentication_type = device->info().authentication;
     const bool has_password =
         authentication_type != sokketter::power_strip_authentication_type::NONE &&
         authentication_type != sokketter::power_strip_authentication_type::UNKNOWN;
@@ -834,7 +820,9 @@ auto MainWindow::repopulate_configure_list() -> void
     /**
      * @brief populate device entry.
      */
-    auto *form = new DeviceEditForm(m_device->configuration(), this);
+    const auto device_settings = m_device->info().settings;
+
+    auto *form = new DeviceEditForm(device_settings, this);
     const auto &size_hint = form->sizeHint();
 
     auto *item = new QListWidgetItem();
@@ -846,14 +834,14 @@ auto MainWindow::repopulate_configure_list() -> void
     /**
      * @brief populate socket entries.
      */
-    auto &sockets = m_device->sockets();
+    const auto &sockets = device_settings.sockets;
     for (size_t socket_index = 0; socket_index < sockets.size(); socket_index++)
     {
         const auto &socket = sockets[socket_index];
 
         const auto title = QString("Socket %1").arg(socket_index + 1);
 
-        auto *form = new SocketEditForm(title, socket.configuration(), this);
+        auto *form = new SocketEditForm(title, socket, this);
         const auto &size_hint = form->sizeHint();
 
         auto *item = new QListWidgetItem();
@@ -910,7 +898,10 @@ auto MainWindow::save_new_configuration() -> void
         return;
     }
 
-    auto &sockets = m_device->sockets();
+    /**
+     * @brief starts from the device's settings, so that a form that cannot be read keeps its part.
+     */
+    auto settings = m_device->info().settings;
     for (int item_index = 0; item_index < m_ui->configure_socket_list_widget->count(); item_index++)
     {
         auto *list_widget = m_ui->configure_socket_list_widget->item(item_index);
@@ -929,31 +920,28 @@ auto MainWindow::save_new_configuration() -> void
             continue;
         }
 
-        if (qobject_cast<DeviceEditForm *>(widget) != nullptr)
+        if (const auto *form = qobject_cast<DeviceEditForm *>(widget))
         {
-            auto configuration = m_device->configuration();
-
-            const auto *form = qobject_cast<DeviceEditForm *>(
-                m_ui->configure_socket_list_widget->itemWidget(list_widget));
-
-            auto new_configuration = form->configuration();
-
-            configuration.name = new_configuration.name;
-            configuration.description = new_configuration.description;
-
-            m_device->configure(configuration);
+            settings.name = form->name();
+            settings.description = form->description();
         }
 
-        if (qobject_cast<SocketEditForm *>(widget) != nullptr)
+        if (const auto *form = qobject_cast<SocketEditForm *>(widget))
         {
-            const auto socket_index = item_index - 1;
-            const auto *form = qobject_cast<SocketEditForm *>(
-                m_ui->configure_socket_list_widget->itemWidget(list_widget));
-            sockets[socket_index].configure(form->configuration());
+            const auto socket_index = static_cast<size_t>(item_index - 1);
+            if (socket_index < settings.sockets.size())
+            {
+                settings.sockets[socket_index] = form->configuration();
+            }
         }
     }
 
-    m_device->save();
+    const auto result = m_device->apply(settings);
+    if (result != sokketter::operation_result::OK)
+    {
+        SPDLOG_LOGGER_ERROR(APP_LOGGER, "{}: saving the new settings failed ({}).",
+            m_device->to_string(), static_cast<int>(result));
+    }
 }
 
 auto MainWindow::forget_selected_device() -> void
@@ -964,7 +952,10 @@ auto MainWindow::forget_selected_device() -> void
         return;
     }
 
-    sokketter::forget_device(m_device);
+    /**
+     * @brief a forget that could not be saved still removes the strip from this session's list.
+     */
+    (void)sokketter::forget_device(m_device);
 }
 
 auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
@@ -978,7 +969,7 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
     m_ui->authentication_status_label->hide();
     m_ui->authentication_password_line_edit->clear();
 
-    switch (m_device->configuration().authentication.type)
+    switch (m_device->info().authentication)
     {
     default:
     case sokketter::power_strip_authentication_type::UNKNOWN:
@@ -996,37 +987,12 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
         m_ui->authentication_status_label->show();
         m_ui->authentication_status_label->setText("Authenticating...");
 
-        auto _configuration = m_device->configuration();
-
-        switch (_configuration.authentication.type)
-        {
-        default:
-        case sokketter::power_strip_authentication_type::UNKNOWN:
-        case sokketter::power_strip_authentication_type::NONE: {
-            break;
-        }
-        case sokketter::power_strip_authentication_type::PASSWORD_ONLY: {
-            _configuration.authentication.password =
-                m_ui->authentication_password_line_edit->text().toStdString();
-        }
-        }
+        const bool needs_password = m_device->info().authentication ==
+                                    sokketter::power_strip_authentication_type::PASSWORD_ONLY;
+        const auto password = m_ui->authentication_password_line_edit->text().toStdString();
 
         auto device = m_device;
 
-        /**
-         * @brief apply the new configuration (including the new password) on the GUI thread
-         * before the hand-off, so that the pool thread never mutates the shared device object,
-         * whose state a concurrent enumeration also touches. try_authenticate() reads the
-         * stored password from the device state, hence the configuration must be in place
-         * before the worker starts.
-         */
-        device->configure(_configuration);
-
-        /**
-         * @brief authentication is blocking device I/O, so it runs on the worker pool to keep
-         * the UI responsive. The worker performs device I/O only; the shared device object is
-         * never mutated from the pool thread.
-         */
         /**
          * @brief the in-place list refresh deletes and recreates row widgets on identity
          * mismatch, so guard the list item and only mutate it on the GUI thread, from the
@@ -1034,27 +1000,30 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
          */
         QPointer<PowerStripListItem> guard(item);
 
+        /**
+         * @brief logging in is blocking device I/O, so it runs on the worker pool to keep the UI
+         * responsive. The library stores and saves the password only if the device accepted it,
+         * so a rejected password is never kept.
+         */
         run_device_task(
-            [device]() -> bool {
-                return device->try_authenticate();
-            },
-            [this, device, guard, _configuration](bool success) {
-                if (success)
-                {
-                    /**
-                     * Save the configuration and password in case of success, on the GUI thread
-                     * (the underlying database write is itself mutex-guarded).
-                     */
-                    device->save();
-                }
+            [device, needs_password, password]() -> bool {
+                const auto result =
+                    needs_password ? device->log_in(password) : device->verify_login();
 
+                /**
+                 * @brief a login that worked but could not be saved still counts as a success.
+                 */
+                return result == sokketter::operation_result::OK ||
+                       result == sokketter::operation_result::NOT_SAVED;
+            },
+            [this, device, guard](bool success) {
                 if (success && guard != nullptr)
                 {
                     /**
-                     * Inject new configuration into existing power strip list item; the widget
+                     * Inject the new state into the existing power strip list item; the widget
                      * may have been dropped by a concurrent list refresh, hence the guard check.
                      */
-                    guard->configure(_configuration);
+                    guard->configure(device->info());
                 }
 
                 if (m_device != device)
@@ -1378,9 +1347,9 @@ auto MainWindow::onPowerStripClicked(QListWidgetItem *item) -> void
         return;
     }
 
-    const auto &configuration = list_item->configuration();
+    const auto &list_info = list_item->info();
 
-    m_device = sokketter::device(configuration.id);
+    m_device = sokketter::device(list_info.id);
     if (m_device == nullptr)
     {
         SPDLOG_LOGGER_ERROR(APP_LOGGER, "No currently saved device pointer is present!");
@@ -1388,8 +1357,8 @@ auto MainWindow::onPowerStripClicked(QListWidgetItem *item) -> void
     }
 
     if (m_device->is_connected() &&
-        configuration.authentication.type != sokketter::power_strip_authentication_type::NONE &&
-        !configuration.authentication.is_valid())
+        list_info.authentication != sokketter::power_strip_authentication_type::NONE &&
+        !list_info.has_valid_credentials)
     {
         /**
          * Device requires authentication but no authentication parameters were provided or are
@@ -1418,7 +1387,7 @@ auto MainWindow::onPowerStripClicked(QListWidgetItem *item) -> void
             [device]() -> bool {
                 if (device->is_connected())
                 {
-                    return device->try_authenticate();
+                    return device->verify_login() == sokketter::operation_result::OK;
                 }
 
                 /**
@@ -1504,17 +1473,9 @@ auto MainWindow::onSocketClicked(QListWidgetItem *item) -> void
 
     run_device_task(
         [device, index, shown_state, new_state]() -> bool {
-            const auto socket_opt = device->socket(index);
-            if (!socket_opt.has_value())
-            {
-                SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed getting a socket from device!");
-                return false;
-            }
-
-            const auto &socket = socket_opt->get();
-            const bool is_switched =
-                shown_state.has_value() ? socket.power(!*shown_state) : socket.toggle();
-            if (!is_switched)
+            const auto result = shown_state.has_value() ? device->power(index, !*shown_state)
+                                                        : device->toggle(index);
+            if (result != sokketter::operation_result::OK)
             {
                 SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed toggling a socket!");
                 return false;
@@ -1524,7 +1485,7 @@ auto MainWindow::onSocketClicked(QListWidgetItem *item) -> void
              * @brief the state read back after a switch can fail too; it is then shown as
              * unknown instead of off.
              */
-            *new_state = socket.power_state();
+            *new_state = device->power_state(index).is_on;
             return true;
         },
         [this, guard, device, index, new_state](bool is_switched) {
@@ -1581,21 +1542,13 @@ auto MainWindow::onSocketResetClicked(SocketListItem *item) -> void
     auto power_socket = [device, socket_index](
                             bool on, std::shared_ptr<std::optional<bool>> state) {
         return [device, socket_index, on, state]() -> bool {
-            const auto socket_opt = device->socket(socket_index);
-            if (!socket_opt.has_value())
-            {
-                SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed getting a socket from device!");
-                return false;
-            }
-
-            const auto &socket = socket_opt->get();
-            if (!socket.power(on))
+            if (device->power(socket_index, on) != sokketter::operation_result::OK)
             {
                 SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed powering a socket {}!", on ? "on" : "off");
                 return false;
             }
 
-            *state = socket.power_state();
+            *state = device->power_state(socket_index).is_on;
             return true;
         };
     };

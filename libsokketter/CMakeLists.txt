@@ -26,6 +26,17 @@ foreach(FILE_EXTENSION IN LISTS FILE_EXTENSIONS)
 endforeach()
 
 #
+# The library's own tests are a separate target.
+#
+list(FILTER PROJECT_FOLDER_FILES EXCLUDE REGEX "${CMAKE_CURRENT_SOURCE_DIR}/tests/.*")
+
+#
+# Kept for the tests, which compile the library sources themselves: the internal classes they test
+# are not exported from a shared library.
+#
+set(LIBSOKKETTER_SOURCE_FILES ${PROJECT_FOLDER_FILES})
+
+#
 # Add dependencies.
 # Create list of built dependencies and their include directories.
 #
@@ -110,6 +121,13 @@ endforeach()
 #
 set(SOKKETTER_LIBRARIES ${SOKKETTER_LIBRARIES} ${KOMMPOT_LIBRARIES})
 set(SOKKETTER_DEPENDENCIES ${SOKKETTER_DEPENDENCIES} ${KOMMPOT_DEPENDENCIES})
+
+#
+# Add tests if available.
+#
+if(SOKKETTER_ENABLE_TESTING)
+    add_subdirectory(tests)
+endif()
 
 #
 # Push variables that are local to this file into parent scope.

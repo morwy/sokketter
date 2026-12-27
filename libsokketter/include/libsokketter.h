@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -33,12 +34,6 @@ namespace sokketter {
      * @return std::filesystem::path.
      */
     auto EXPORTED storage_path() -> std::filesystem::path;
-
-    /**
-     * @brief path to the folder where all logs are stored.
-     * @return std::filesystem::path.
-     */
-    auto EXPORTED logs_path() -> std::filesystem::path;
 
     /**
      * @brief states levels of logging.
@@ -75,12 +70,6 @@ namespace sokketter {
         std::function<void(callback_response_structure)> logging_callback = nullptr;
         std::string logging_pattern = "%+";
     };
-
-    /**
-     * @brief gets current settings of kommpot library.
-     * @return settings structure.
-     */
-    auto EXPORTED settings() noexcept -> settings_structure;
 
     /**
      * @brief sets the new settings of kommpot library.
@@ -139,13 +128,6 @@ namespace sokketter {
     auto EXPORTED release_link() -> std::string;
 
     /**
-     * @brief checks whether a newer release is available.
-     * @param latest_version receives the latest version string from the GitHub release feed.
-     * @return true when a newer release is available, false otherwise.
-     */
-    auto EXPORTED is_new_release_available(std::string &latest_version) -> bool;
-
-    /**
      * @brief cached result of the latest background update check.
      */
     struct EXPORTED update_check_status
@@ -192,100 +174,42 @@ namespace sokketter {
     };
 
     /**
-     * @brief the class for controlling and configuring the socket.
+     * @brief the outcome of an operation on a power strip.
      */
-    class EXPORTED socket
+    enum class [[nodiscard]] operation_result : uint8_t
     {
-    public:
-        socket(const socket_configuration &configuration);
-        socket(const size_t index, std::function<bool(size_t, bool)> power_cb,
-            std::function<std::optional<bool>(size_t)> status_cb);
-
-        /**
-         * @brief gets current configuration of the socket.
-         * @return socket configuration structure.
-         */
-        [[nodiscard]] auto configuration() const noexcept -> const socket_configuration &;
-
-        /**
-         * @brief sets a new configuration of the socket.
-         * @param configuration of the socket.
-         */
-        auto configure(const socket_configuration &configuration) -> void;
-
-        /**
-         * @brief powers on or off the socket based on the provided parameter.
-         * @param on specifies to which state socket should be switched.
-         * @return true in case of success, false in case of any failure.
-         */
-        auto power(const bool &on) const noexcept -> bool;
-
-        /**
-         * @brief toggles the socket state.
-         * @return true in case of success, false in case of any failure, including a failure to
-         * read the current state.
-         */
-        auto toggle() const noexcept -> bool;
-
-        /**
-         * @brief gets current socket state.
-         * @return true if powered on, false if powered off or if the state could not be read.
-         * @attention use power_state() to tell a socket that is off from a failed read.
-         */
-        [[nodiscard]] auto is_powered_on() const noexcept -> bool;
-
-        /**
-         * @brief reads current socket state.
-         * @return true if powered on, false if powered off, std::nullopt if the state could not be
-         * read (e.g. the device is disconnected, cannot be opened or rejects the credentials).
-         */
-        [[nodiscard]] auto power_state() const noexcept -> std::optional<bool>;
-
-        /**
-         * @brief creates string based on socket status and its parameters.
-         * @return string in format "SOCKET_NAME, status: STATUS", where STATUS is "on", "off" or
-         * "unknown" if the state could not be read.
-         */
-        [[nodiscard]] auto to_string() const noexcept -> std::string;
-
-    private:
-        socket_configuration m_configuration;
-
-        size_t m_index = 0;
-        std::function<bool(size_t, bool)> m_power_cb = nullptr;
-        std::function<std::optional<bool>(size_t)> m_status_cb = nullptr;
+        OK = 0,
+        /** @brief the device is detached. */
+        NOT_CONNECTED = 1,
+        /** @brief opening the connection failed. */
+        UNREACHABLE = 2,
+        /** @brief the device was opened, but did not answer or answered nonsense. */
+        TRANSFER_FAILED = 3,
+        PASSWORD_MISSING = 4,
+        PASSWORD_REJECTED = 5,
+        INVALID_SOCKET = 6,
+        /** @brief log_in or log_out on a device that has no login. */
+        NOT_SUPPORTED = 7,
+        /** @brief the change took effect, but could not be written to the storage. */
+        NOT_SAVED = 8
     };
 
     /**
-     * @brief the enum specifying supported devices.
+     * @brief the outcome of reading a socket's state.
      */
-    enum class power_strip_type
+    struct [[nodiscard]] socket_reading
     {
-        UNKNOWN = 0,
-
-        TEST_DEVICE = 1,
-
-        GEMBIRD_MSIS_PM = 2,
-        GEMBIRD_SIS_PM = 4,
-        GEMBIRD_MSIS_PM_2 = 8,
-        ENERGENIE_EG_PMS = 16,
-        ENERGENIE_EG_PMS2 = 32,
-
-        ENERGENIE_EG_PMXX_LAN = 64,
-
-        USB_DEVICES = GEMBIRD_MSIS_PM | GEMBIRD_SIS_PM | GEMBIRD_MSIS_PM_2 | ENERGENIE_EG_PMS |
-                      ENERGENIE_EG_PMS2,
-        ETHERNET_DEVICES = ENERGENIE_EG_PMXX_LAN,
-
-        ALL_DEVICES = USB_DEVICES | ETHERNET_DEVICES
+        operation_result result = operation_result::NOT_CONNECTED;
+        /** @brief set only if result is OK. */
+        std::optional<bool> is_on;
     };
 
-    /**
-     * @brief converts power_strip_type to a readable string value.
-     * @param type of power strip.
-     * @return string.
-     */
-    auto EXPORTED power_strip_type_to_string(const power_strip_type &type) -> std::string;
+    enum class device_bus : uint8_t
+    {
+        TEST = 0,
+        USB = 1,
+        ETHERNET = 2
+    };
 
     /**
      * @brief the enum specifying supported authentication types for the power strip.
@@ -307,180 +231,116 @@ namespace sokketter {
         const power_strip_authentication_type &type) -> std::string;
 
     /**
-     * @brief structure containing authentication parameters for the power strip.
+     * @brief what the user decides about a power strip: its names and its sockets' settings.
      */
-    struct EXPORTED power_strip_authentication
+    struct EXPORTED power_strip_settings
     {
         /**
-         * @brief type of the authentication.
-         * @attention Read-only, populated internally by the library, not to be set by the user.
-         */
-        power_strip_authentication_type type = power_strip_authentication_type::UNKNOWN;
-
-        /**
-         * @brief password for the authentication.
-         */
-        std::string password = "";
-
-        /**
-         * @brief checks if the authentication parameters are valid.
-         * @return true if valid, false otherwise.
-         */
-        [[nodiscard]] auto is_valid() const -> bool;
-    };
-
-    /**
-     * @brief structure containing configuration parameters of the specific power strip.
-     */
-    struct EXPORTED power_strip_configuration
-    {
-        /**
-         * @brief type of the power strip.
-         * @attention Read-only, populated internally by the library, not to be set by the user.
-         */
-        power_strip_type type = power_strip_type::UNKNOWN;
-
-        /**
-         * @brief unique identifier of the power strip.
-         * @attention Read-only, populated internally by the library, not to be set by the user.
-         */
-        std::string id = "";
-
-        /**
-         * @brief name of the power strip.
+         * @brief name of the power strip; printed and stored for a newly found strip.
          */
         std::string name = "Unnamed power strip";
 
-        /**
-         * @brief description of the power strip.
-         */
         std::string description = "";
 
-        /**
-         * @brief authentication parameters of the power strip.
-         */
-        power_strip_authentication authentication = {};
-
-        /**
-         * @brief Address of the power strip in format "USB:x" or "IP:IP_ADDRESS".
-         * @attention Read-only, populated internally by the library, not to be set by the user.
-         * @attention For LAN devices this is also persisted and reused between sessions as the
-         * last known address: the device is probed there first and only re-attached if its
-         * identity (MAC) still matches, otherwise the device is searched for again.
-         */
-        std::string address = "";
+        std::vector<socket_configuration> sockets;
     };
 
     /**
-     * @brief the class for controlling and configuring the power strip.
-     * @attention thread-safety contract: every built-in device class shipped by the library
-     * (both the factory-detected devices returned by sokketter::devices()/sokketter::device()
-     * and the test devices) guards its configuration and connection state internally, so
-     * configuration()/configure()/is_connected() may be called concurrently with a background
-     * enumeration on such devices. Custom device classes implemented outside the library do not
-     * inherit this guarantee and must document their own thread-safety behavior.
-     * @attention sockets() returns by reference instead of by copy and that reference is never
-     * synchronized; see its own documentation for the conditions under which it stays valid.
+     * @brief a snapshot of a power strip; the library never accepts one back.
+     */
+    struct EXPORTED power_strip_info
+    {
+        std::string id = "";
+        /**
+         * @brief the last known address, "USB:x" or an IP address. A LAN strip is probed there
+         * first in the next session and re-attached only if its MAC address still matches.
+         */
+        std::string address = "";
+        /** @brief the display name of the model, e.g. "Gembird SIS-PM". */
+        std::string model = "";
+        device_bus bus = device_bus::TEST;
+        power_strip_authentication_type authentication = power_strip_authentication_type::UNKNOWN;
+        /** @brief true if no login is needed, or a password is stored. */
+        bool has_valid_credentials = false;
+        bool is_connected = false;
+        power_strip_settings settings;
+    };
+
+    /**
+     * @brief one power strip, as an application uses it.
+     * @attention every member may be called from any thread. The operations block on device I/O;
+     * info() and is_connected() never do.
+     * @attention sockets are counted from 0, as in info().settings.sockets.
      */
     class EXPORTED power_strip
     {
     public:
-        power_strip() = default;
         virtual ~power_strip() = default;
 
-        power_strip(const power_strip &obj) = default;
-        auto operator=(const power_strip &obj) -> power_strip & = default;
-
-        power_strip(power_strip &&obj) = default;
-        auto operator=(power_strip &&obj) -> power_strip & = default;
+        power_strip(const power_strip &) = delete;
+        auto operator=(const power_strip &) -> power_strip & = delete;
 
         /**
-         * @brief gets current configuration of the power strip.
-         * @return power strip configuration structure as a copy.
-         * @attention returns a copy so that the returned structure stays valid and stable even
-         * when the device is concurrently (re)initialized by a background enumeration.
+         * @brief a snapshot of the strip.
          */
-        [[nodiscard]] virtual auto configuration() const -> power_strip_configuration;
+        [[nodiscard]] virtual auto info() const -> power_strip_info = 0;
 
         /**
-         * @brief sets a new configuration of the power strip.
-         * @param configuration of the power strip.
-         * @attention safe to call concurrently with a background enumeration on the built-in
-         * device classes, which guard their state internally.
+         * @brief info().is_connected.
          */
-        virtual auto configure(const power_strip_configuration &configuration) -> void;
+        [[nodiscard]] auto is_connected() const -> bool;
 
         /**
-         * @brief saves current configuration of the power strip to the storage.
-         *
-         * @attention best-effort: a storage write failure is not reported to the caller, so
-         * callers that promise persistence cannot verify the write.
-         * @todo change the signature to @c [[nodiscard]] @c auto @c save() @c const @c -> @c bool
-         * so callers such as the CLI's login/logout can report a failed write instead of
-         * printing an unconditional success message (review finding N8).
-         */
-        auto save() const -> void;
-
-        /**
-         * @brief tries to authenticate the power strip based on the provided authentication
-         * parameters.
-         * @return true in case of success, false in case of any failure.
-         */
-        [[nodiscard]] virtual auto try_authenticate() -> bool;
-
-        /**
-         * @brief gets connection state of the power strip.
-         * @return bool if device is connected, false if device is not connected.
-         */
-        [[nodiscard]] virtual auto is_connected() const -> bool;
-
-        /**
-         * @brief detaches the device from its communication, marking it as disconnected.
-         * @attention the identity and the last known address are kept, so that a later
-         * enumeration probes the device there first and searches for it again.
-         * @attention safe to call concurrently with a background enumeration on the built-in
-         * device classes, which guard their connection state internally.
-         */
-        virtual auto detach() -> void;
-
-        /**
-         * @brief gets list of sockets controlled by the power strip.
-         * @return vector of socket objects.
-         * @attention the socket vector is only mutated while the device is constructed or
-         * restored from the storage; a background enumeration never adds or removes sockets, so
-         * the returned reference stays valid across enumeration.
-         * @attention the reference itself is not synchronized: socket configuration changes made
-         * while iterating it from another thread must be externally synchronized by the caller.
-         */
-        [[nodiscard]] virtual auto sockets() -> std::vector<socket> &;
-
-        /**
-         * @brief gets list of sockets controlled by the power strip.
-         * @return vector of socket objects.
-         * @attention see the non-const overload regarding the lifetime of the returned reference.
-         */
-        [[nodiscard]] virtual auto sockets() const -> const std::vector<socket> &;
-
-        /**
-         * @brief gets a specific socket controlled by the power strip.
-         * @param index of the socket.
-         * @return socket object as std::optional in case of success, std::nullopt in case of
-         * failure.
-         */
-        [[nodiscard]] virtual auto socket(const size_t &index)
-            -> const std::optional<std::reference_wrapper<socket>>;
-
-        /**
-         * @brief creates string based on power strip parameters and the live connection state.
-         * @return string in format "POWER_STRIP_NAME (TYPE, ID, available at ADDRESS)" while
-         * connected, or "POWER_STRIP_NAME (TYPE, ID, disconnected)" when not connected or when
-         * no address is known.
+         * @brief "NAME (MODEL, ID, available at ADDRESS)" while connected, otherwise
+         * "NAME (MODEL, ID, disconnected)"; also "disconnected" while no address is known.
          */
         [[nodiscard]] auto to_string() const -> std::string;
 
+        /**
+         * @brief replaces name, description and socket settings, then saves once.
+         * @return INVALID_SOCKET, changing nothing, if the number of sockets differs from the
+         * device's; NOT_SAVED if the change took effect but could not be written.
+         */
+        virtual auto apply(const power_strip_settings &settings) -> operation_result = 0;
+
+        /**
+         * @brief tries the password; stores and saves it only if the device accepted it.
+         * @return NOT_SUPPORTED for a strip that needs no login.
+         */
+        virtual auto log_in(const std::string &password) -> operation_result = 0;
+
+        /**
+         * @brief forgets the stored password; no device I/O.
+         * @return NOT_SUPPORTED for a strip that has no login.
+         */
+        virtual auto log_out() -> operation_result = 0;
+
+        /**
+         * @brief tries the stored password; OK for a strip that needs no login.
+         */
+        virtual auto verify_login() -> operation_result = 0;
+
+        /**
+         * @brief switches a socket on or off.
+         * @return INVALID_SOCKET for a socket the strip does not have.
+         */
+        virtual auto power(size_t socket, bool on) -> operation_result = 0;
+
+        /**
+         * @brief reads the socket's state, then switches it to the other one.
+         * @return the reading's result if the state could not be read: without it the strip is not
+         * switched, as the target state would be unknown.
+         */
+        virtual auto toggle(size_t socket) -> operation_result = 0;
+
+        /**
+         * @brief reads a socket's state.
+         * @return is_on is empty unless the result is OK.
+         */
+        virtual auto power_state(size_t socket) -> socket_reading = 0;
+
     protected:
-        power_strip_configuration m_configuration;
-        std::vector<sokketter::socket> m_sockets;
+        power_strip() = default;
     };
 
     /**
@@ -488,16 +348,22 @@ namespace sokketter {
      */
     struct EXPORTED device_filter
     {
-        power_strip_type included_types = power_strip_type::ALL_DEVICES;
+        bool usb = true;
+        bool ethernet = true;
+
+        /**
+         * @brief true if strips on this bus are searched and listed; fake strips always are.
+         */
+        [[nodiscard]] auto includes(device_bus bus) const -> bool;
     };
 
     /**
-     * @brief returns the list of power strip devices built upon provided filtering settings.
-     * @param filter settings stating which devices to list.
-     * @return vector of power_strip objects.
+     * @brief searches, then returns the known power strips the filter includes.
+     * @param filter settings stating which devices to search for and list.
+     * @return vector of power_strip objects, sorted by name.
      * @attention blocking call.
-     * @attention returns a private copy of the device pointers (the same snapshot discipline as
-     * the asynchronous overload's device callback), so the returned vector stays valid
+     * @attention returns a private copy of the device pointers (as start_device_search's device
+     * callback does), so the returned vector stays valid
      * regardless of any enumeration that runs concurrently or afterwards.
      */
     auto EXPORTED devices(const device_filter &filter = {})
@@ -537,23 +403,16 @@ namespace sokketter {
     using status_callback = std::function<void(sokketter::enumeration_status)>;
 
     /**
-     * @brief returns the list of power strip devices built upon provided filtering settings.
-     * @param filter settings stating which devices to list.
-     * @return vector of power_strip objects.
+     * @brief searches in the background and delivers all known power strips, of every bus, each
+     * time the list changed.
+     * @param filter settings stating which devices to search for.
      * @attention non-blocking call.
      * @attention stored devices of the types the filter leaves out are detached (reported as
      * disconnected). A filter that includes no device type searches nothing, but still delivers
      * the stored devices once and reports enumeration_status::COMPLETED.
      */
-    auto EXPORTED devices(
+    auto EXPORTED start_device_search(
         const device_filter &filter, device_callback device_cb, status_callback status_cb) -> void;
-
-    /**
-     * @brief returns the power strip device by its index.
-     * @param index of the device.
-     * @return unique pointer to power_strip object or nullptr in case of any failure.
-     */
-    auto EXPORTED device(const size_t &index) -> std::shared_ptr<sokketter::power_strip>;
 
     /**
      * @brief returns the power strip device by its serial number.
@@ -564,10 +423,11 @@ namespace sokketter {
         -> std::shared_ptr<sokketter::power_strip>;
 
     /**
-     * @brief removes current power strip from the storage.
-     * @param device shared pointer to the power strip to be removed.
+     * @brief removes the power strip from the storage.
+     * @return NOT_SAVED if the storage could not be written; the strip is forgotten either way.
      */
-    auto EXPORTED forget_device(std::shared_ptr<sokketter::power_strip> &device) -> void;
+    auto EXPORTED forget_device(const std::shared_ptr<sokketter::power_strip> &device)
+        -> operation_result;
 
 } // namespace sokketter
 

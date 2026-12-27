@@ -21,12 +21,12 @@ class SocketListItem : public QWidget
     Q_OBJECT
 
 public:
-    explicit SocketListItem(const sokketter::power_strip_configuration &power_strip,
+    explicit SocketListItem(const sokketter::power_strip_info &power_strip,
         const sokketter::socket_configuration &socket, const size_t &socket_index,
         QWidget *parent = nullptr);
     ~SocketListItem();
 
-    auto power_strip_configuration() const -> const sokketter::power_strip_configuration &;
+    auto power_strip_info() const -> const sokketter::power_strip_info &;
     auto socket_configuration() const -> const sokketter::socket_configuration &;
     auto socket_index() const -> const size_t &;
 
@@ -58,7 +58,7 @@ private slots:
 
 private:
     Ui::SocketListItem *m_ui;
-    const sokketter::power_strip_configuration m_power_strip;
+    const sokketter::power_strip_info m_power_strip;
     const sokketter::socket_configuration m_socket;
     const size_t m_socket_index;
     mutable std::optional<bool> m_state = std::nullopt;

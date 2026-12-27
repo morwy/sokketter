@@ -33,7 +33,7 @@ namespace {
     std::shared_ptr<sokketter::power_strip> first_available_device()
     {
         sokketter::device_filter filter;
-        filter.included_types = sokketter::power_strip_type::USB_DEVICES;
+        filter.ethernet = false;
 
         for (const auto &device : sokketter::devices(filter))
         {
@@ -306,7 +306,7 @@ TEST(cli_authentication_tests, login_with_wrong_password_fails)
      * than inspecting the object the subcommand mutated; "the wrong password is not persisted"
      * is covered against real hardware by the CLI-HW-25 and CLI-HW-28 rows.
      */
-    ASSERT_EQ(device->configuration().authentication.password, "")
+    ASSERT_FALSE(device->info().has_valid_credentials)
         << "a rejected password must not remain in the device configuration";
 }
 
@@ -407,9 +407,9 @@ TEST(cli_authentication_tests, logout_on_device_without_stored_credentials_is_re
      * @attention same fake-device caveat as the login tests: this re-enumeration checks the
      * device model's contract after the rejection path ran in the same process.
      */
-    ASSERT_EQ(device->configuration().authentication.type,
-        sokketter::power_strip_authentication_type::PASSWORD_ONLY);
-    ASSERT_EQ(device->configuration().authentication.password, "")
+    ASSERT_EQ(
+        device->info().authentication, sokketter::power_strip_authentication_type::PASSWORD_ONLY);
+    ASSERT_FALSE(device->info().has_valid_credentials)
         << "a rejected logout must not mutate the device configuration";
 }
 

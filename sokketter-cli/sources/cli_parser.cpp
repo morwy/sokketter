@@ -41,35 +41,6 @@ namespace {
     }
 
     /**
-     * @brief reports whether a concrete device type belongs to the given included-types mask.
-     *
-     * @attention power_strip_type is a scoped bit-flag enum with no operator overloads, so the
-     * membership test is spelled once here and reused by both the display filter and the
-     * --include-device-types token parser to keep the two in lockstep.
-     */
-    auto type_matches(sokketter::power_strip_type device_type,
-        sokketter::power_strip_type included_types) -> bool
-    {
-        using underlying_type = std::underlying_type_t<sokketter::power_strip_type>;
-        return (static_cast<underlying_type>(device_type) &
-                   static_cast<underlying_type>(included_types)) != 0;
-    }
-
-    /**
-     * @brief returns the union of two power_strip_type bit-flag masks.
-     *
-     * @attention companion to type_matches; keeps the bit-flag arithmetic in one place since the
-     * scoped enum provides no operator|.
-     */
-    auto type_union(sokketter::power_strip_type left, sokketter::power_strip_type right)
-        -> sokketter::power_strip_type
-    {
-        using underlying_type = std::underlying_type_t<sokketter::power_strip_type>;
-        return static_cast<sokketter::power_strip_type>(static_cast<underlying_type>(left) |
-            static_cast<underlying_type>(right));
-    }
-
-    /**
      * @brief the device filter used by the list subcommand by default and by the power subcommand
      * when resolving --device-at-index.
      *
@@ -80,33 +51,8 @@ namespace {
     auto default_display_filter() -> sokketter::device_filter
     {
         sokketter::device_filter filter;
-        filter.included_types = sokketter::power_strip_type::USB_DEVICES;
+        filter.ethernet = false;
         return filter;
-    }
-
-    /**
-     * @brief returns the exact device list the user sees for the given filter, in the exact order
-     * it is printed.
-     *
-     * @attention the library's devices(filter) only uses the filter to select which communications
-     * to enumerate and returns the whole persisted database, so the CLI applies the type filter
-     * client-side to make display and index resolution agree.
-     * @attention TEST_DEVICE is not part of any type group; the library returns fake devices
-     * regardless of the filter, so they stay visible here as well.
-     */
-    auto visible_devices(const sokketter::device_filter &filter)
-        -> std::vector<std::shared_ptr<sokketter::power_strip>>
-    {
-        std::vector<std::shared_ptr<sokketter::power_strip>> visible;
-        for (const auto &device : sokketter::devices(filter))
-        {
-            if (device->configuration().type == sokketter::power_strip_type::TEST_DEVICE ||
-                type_matches(device->configuration().type, filter.included_types))
-            {
-                visible.push_back(device);
-            }
-        }
-        return visible;
     }
 
     /**
@@ -132,18 +78,19 @@ namespace {
 
     /**
      * @brief parses the comma-separated --include-device-types value shared by the list and power
-     * subcommands into a bit-flag mask.
+     * subcommands into the buses to search.
      *
      * @attention tokens are split on comma, whitespace-trimmed and matched case-insensitively;
      * empty tokens (including an empty value and a trailing comma) and unknown tokens are
      * rejected with identical error text on stderr, so both subcommands report the same
      * diagnostics.
-     * @attention returns false when the value is malformed; selected_types is then unspecified.
+     * @attention returns false when the value is malformed; selected is then unspecified.
      */
-    auto parse_device_types(const std::string &raw_value,
-        sokketter::power_strip_type &selected_types) -> bool
+    auto parse_device_types(const std::string &raw_value, sokketter::device_filter &selected)
+        -> bool
     {
-        selected_types = sokketter::power_strip_type::UNKNOWN;
+        selected.usb = false;
+        selected.ethernet = false;
 
         std::istringstream token_stream(raw_value);
         std::string token;
@@ -165,13 +112,11 @@ namespace {
 
             if (token == "usb")
             {
-                selected_types =
-                    type_union(selected_types, sokketter::power_strip_type::USB_DEVICES);
+                selected.usb = true;
             }
             else if (token == "ethernet" || token == "lan")
             {
-                selected_types =
-                    type_union(selected_types, sokketter::power_strip_type::ETHERNET_DEVICES);
+                selected.ethernet = true;
             }
             else
             {
@@ -321,14 +266,7 @@ namespace {
             return true;
         }
 
-        sokketter::power_strip_type selected_types = sokketter::power_strip_type::UNKNOWN;
-        if (!parse_device_types(raw_value, selected_types))
-        {
-            return false;
-        }
-
-        filter.included_types = selected_types;
-        return true;
+        return parse_device_types(raw_value, filter);
     }
 
     /**
@@ -350,9 +288,8 @@ namespace {
      * @attention --device-at-index is 1-based and resolves positionally against the same filtered
      * vector the list subcommand prints (with its default filter, or with the selection given via
      * --include-device-types), so index N always addresses the device printed as N by the matching
-     * list invocation. The library's sokketter::device(index) indexes the unfiltered database and
-     * must not be used here.
-     * @attention visible_devices() performs the enumeration itself on the index path; the serial
+     * list invocation.
+     * @attention devices() performs the enumeration itself on the index path; the serial
      * path consults the persisted database, so it enumerates first to bind live communication
      * handles.
      * @attention when --include-device-types restricts the selection, a serial resolving to a
@@ -374,7 +311,7 @@ namespace {
                 return nullptr;
             }
 
-            const auto visible = visible_devices(filter);
+            const auto visible = sokketter::devices(filter);
 
             if (visible.empty())
             {
@@ -398,8 +335,7 @@ namespace {
             device = sokketter::device(device_serial);
 
             if (device != nullptr && types_restricted == restrict_selection::yes &&
-                device->configuration().type != sokketter::power_strip_type::TEST_DEVICE &&
-                !type_matches(device->configuration().type, filter.included_types))
+                !filter.includes(device->info().bus))
             {
                 device = nullptr;
             }
@@ -638,18 +574,15 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
              * @attention the option is selective: the listed device types replace the default
              * USB-only filter, so --include-device-types ethernet lists only Ethernet devices.
              */
-            sokketter::power_strip_type selected_types = sokketter::power_strip_type::UNKNOWN;
-            if (!parse_device_types(included_device_types, selected_types))
+            if (!parse_device_types(included_device_types, filter))
             {
                 return EXIT_FAILURE;
             }
-
-            filter.included_types = selected_types;
         }
 
         run_update_check();
 
-        const auto devices = visible_devices(filter);
+        const auto devices = sokketter::devices(filter);
         if (devices.empty())
         {
             /**
@@ -741,15 +674,22 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
          * @attention apply the requested power action to a single socket, printing the
          * per-socket result. Returns false if the requested action failed.
          */
-        auto apply_action = [&](const sokketter::socket &socket,
-                                const size_t display_index) -> bool {
+        const auto info = device->info();
+        const auto &sockets = info.settings.sockets;
+
+        auto apply_action = [&](const size_t display_index) -> bool {
+            /**
+             * @attention the library counts sockets from 0, the CLI from 1.
+             */
+            const size_t socket = display_index - 1;
+
             switch (action)
             {
             case power_action::status: {
                 /**
                  * @attention a failed read must not be reported as "off": the socket may be on.
                  */
-                const auto state = socket.power_state();
+                const auto state = device->power_state(socket).is_on;
                 if (!state.has_value())
                 {
                     std::cerr << "  Socket " << display_index << ": failed to read the status."
@@ -757,13 +697,13 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
                     return false;
                 }
 
-                std::cout << "  Socket " << display_index << ": " << socket.configuration().name
+                std::cout << "  Socket " << display_index << ": " << sockets.at(socket).name
                           << ", status: " << (state.value() ? "on" : "off") << std::endl;
                 return true;
             }
 
             case power_action::on: {
-                if (!socket.power(true))
+                if (device->power(socket, true) != sokketter::operation_result::OK)
                 {
                     std::cerr << "  Socket " << display_index << ": failed to turn on."
                               << std::endl;
@@ -774,7 +714,7 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             }
 
             case power_action::off: {
-                if (!socket.power(false))
+                if (device->power(socket, false) != sokketter::operation_result::OK)
                 {
                     std::cerr << "  Socket " << display_index << ": failed to turn off."
                               << std::endl;
@@ -785,7 +725,7 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             }
 
             case power_action::toggle: {
-                if (!socket.toggle())
+                if (device->toggle(socket) != sokketter::operation_result::OK)
                 {
                     std::cerr << "  Socket " << display_index << ": failed to toggle." << std::endl;
                     return false;
@@ -799,8 +739,6 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             return false;
             // LCOV_EXCL_STOP
         };
-
-        auto &sockets = device->sockets();
 
         if (sockets.empty())
         {
@@ -853,10 +791,7 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
 
         for (const auto target : targets)
         {
-            /**
-             * @attention decrement CLI socket index to match the vector index.
-             */
-            if (!apply_action(sockets.at(target - 1), target))
+            if (!apply_action(target))
             {
                 all_succeeded = false;
             }
@@ -923,10 +858,9 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             return EXIT_FAILURE;
         }
 
-        // one snapshot, reused for both the check and the update below
-        const auto configuration = device->configuration();
+        const auto info = device->info();
 
-        if (configuration.authentication.type != requested_type)
+        if (info.authentication != requested_type)
         {
             /**
              * @attention wording deliberately differs from the logout diagnostic, which reports the
@@ -934,8 +868,7 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
              * authentication of a type the CLI cannot speak.
              */
             std::cerr << "The device's authentication mechanism ("
-                      << sokketter::power_strip_authentication_type_to_string(
-                             configuration.authentication.type)
+                      << sokketter::power_strip_authentication_type_to_string(info.authentication)
                       << ") does not match --authentication-type " << authentication_type << "."
                       << std::endl;
             return EXIT_FAILURE;
@@ -952,37 +885,17 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
         }
 
         /**
-         * @attention the candidate credentials are applied, tested, and rolled back on failure: the
-         * device object is the one held by the library database, and deinitialize() persists that
-         * database, so a rejected password must not survive this subcommand in memory either.
+         * @attention the library stores and saves the password only if the device accepted it, so
+         * a rejected password never survives this subcommand. A login that worked but could not be
+         * saved is reported as a success, as before.
          */
-        auto candidate_configuration = configuration;
-        // authentication.type is owned by the library: the pre-check above already proved the
-        // device advertises requested_type, so only the secret is supplied here.
-        candidate_configuration.authentication.password = authentication_password;
-        device->configure(candidate_configuration);
-
-        if (!device->try_authenticate())
+        const auto result = device->log_in(authentication_password);
+        if (result != sokketter::operation_result::OK &&
+            result != sokketter::operation_result::NOT_SAVED)
         {
-            /**
-             * @attention re-read rather than reuse the pre-call snapshot: only the secret supplied
-             * by this invocation is rolled back, so a concurrent library-side update to any other
-             * configuration field survives.
-             */
-            auto rollback_configuration = device->configuration();
-            rollback_configuration.authentication.password = configuration.authentication.password;
-            device->configure(rollback_configuration);
-
             std::cerr << "Authentication failed: the device rejected the credentials." << std::endl;
             return EXIT_FAILURE;
         }
-
-        /**
-         * @attention the success message below asserts persistence, but save() cannot report a
-         * failed write (void today; see the @todo on power_strip::save()): with an unwritable
-         * storage path the credentials survive only in memory and the message is optimistic.
-         */
-        device->save();
 
         std::cout << "Authenticated successfully." << std::endl;
         return EXIT_SUCCESS;
@@ -1019,12 +932,10 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             return EXIT_FAILURE;
         }
 
-        // one snapshot, reused for both the checks and the update below
-        const auto configuration = device->configuration();
+        const auto info = device->info();
 
-        if (configuration.authentication.type == sokketter::power_strip_authentication_type::NONE ||
-            configuration.authentication.type ==
-                sokketter::power_strip_authentication_type::UNKNOWN)
+        if (info.authentication == sokketter::power_strip_authentication_type::NONE ||
+            info.authentication == sokketter::power_strip_authentication_type::UNKNOWN)
         {
             /**
              * @attention deliberate: a device advertising no mechanism, or one whose mechanism
@@ -1036,7 +947,7 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             return EXIT_FAILURE;
         }
 
-        if (!configuration.authentication.is_valid())
+        if (!info.has_valid_credentials)
         {
             /**
              * @attention deliberate: logout reports a no-op as a failure, so "credentials are
@@ -1052,19 +963,9 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
         std::cout << device->to_string() << std::endl;
 
         /**
-         * @attention re-read rather than reuse the pre-call snapshot: only the field the CLI owns
-         * is cleared, so a concurrent library-side update to any other configuration field
-         * survives.
+         * @attention a logout that could not be saved is reported as a success, as before.
          */
-        auto new_configuration = device->configuration();
-        new_configuration.authentication.password.clear();
-        device->configure(new_configuration);
-        /**
-         * @attention same caveat as login: save() cannot report a failed write, so this message
-         * asserts persistence the library does not yet guarantee (see the @todo on
-         * power_strip::save()).
-         */
-        device->save();
+        (void)device->log_out();
 
         std::cout << "Stored credentials removed." << std::endl;
         return EXIT_SUCCESS;

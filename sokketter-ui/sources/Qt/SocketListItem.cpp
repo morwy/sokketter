@@ -7,7 +7,7 @@
 
 #include <QStyleHints>
 
-SocketListItem::SocketListItem(const sokketter::power_strip_configuration &power_strip,
+SocketListItem::SocketListItem(const sokketter::power_strip_info &power_strip,
     const sokketter::socket_configuration &socket, const size_t &socket_index, QWidget *parent)
     : QWidget(parent)
     , m_ui(new Ui::SocketListItem)
@@ -80,8 +80,7 @@ SocketListItem::~SocketListItem()
     delete m_ui;
 }
 
-auto SocketListItem::power_strip_configuration() const
-    -> const sokketter::power_strip_configuration &
+auto SocketListItem::power_strip_info() const -> const sokketter::power_strip_info &
 {
     return m_power_strip;
 }

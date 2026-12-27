@@ -1,0 +1,127 @@
+/**
+ * @brief replace_file: the target holds either the old or the new content, never a mix.
+ */
+#include "test_support.h"
+
+#include <file_replace.h>
+
+#include <fstream>
+#include <sstream>
+
+namespace {
+    auto read_text(const std::filesystem::path &path) -> std::string
+    {
+        std::ifstream file(path);
+        std::stringstream content;
+        content << file.rdbuf();
+        return content.str();
+    }
+
+    auto leftovers(const std::filesystem::path &folder) -> size_t
+    {
+        size_t count = 0;
+        for (const auto &entry : std::filesystem::directory_iterator(folder))
+        {
+            if (entry.path().filename().string().find(".tmp.") != std::string::npos)
+            {
+                ++count;
+            }
+        }
+        return count;
+    }
+} // namespace
+
+TEST(file_replace_test, writes_a_new_file_and_replaces_an_old_one)
+{
+    test_support::storage_folder folder;
+    const auto path = folder.path() / "sub" / "file.json";
+
+    ASSERT_TRUE(replace_file(path, "first"));
+    EXPECT_EQ(read_text(path), "first");
+
+    ASSERT_TRUE(replace_file(path, "second"));
+    EXPECT_EQ(read_text(path), "second");
+    EXPECT_EQ(leftovers(path.parent_path()), 0u);
+}
+
+TEST(file_replace_test, a_failed_replace_leaves_no_temporary_file)
+{
+    test_support::storage_folder folder;
+    const auto path = folder.path() / "taken";
+    std::filesystem::create_directories(path / "inside");
+
+    EXPECT_FALSE(replace_file(path, "content"));
+    EXPECT_TRUE(std::filesystem::is_directory(path));
+    EXPECT_EQ(leftovers(folder.path()), 0u);
+}
+
+TEST(file_replace_test, a_symbolic_link_stays_a_link)
+{
+    test_support::storage_folder folder;
+    const auto target = folder.path() / "real.json";
+    const auto link = folder.path() / "link.json";
+    ASSERT_TRUE(replace_file(target, "old"));
+
+    std::error_code error_code;
+    std::filesystem::create_symlink(target, link, error_code);
+    if (error_code)
+    {
+        GTEST_SKIP() << "symbolic links are not available here: " << error_code.message();
+    }
+
+    ASSERT_TRUE(replace_file(link, "new"));
+
+    EXPECT_TRUE(std::filesystem::is_symlink(link));
+    EXPECT_EQ(read_text(target), "new");
+}
+
+TEST(file_replace_test, a_folder_that_cannot_be_made_fails_cleanly)
+{
+    test_support::storage_folder folder;
+    const auto blocker = folder.path() / "blocker";
+    ASSERT_TRUE(replace_file(blocker, "a file where a folder should be"));
+
+    EXPECT_FALSE(replace_file(blocker / "file.json", "content"));
+    EXPECT_EQ(read_text(blocker), "a file where a folder should be");
+    EXPECT_EQ(leftovers(folder.path()), 0u);
+}
+
+TEST(file_replace_test, a_target_held_open_keeps_its_content_or_gets_the_new_one)
+{
+    test_support::storage_folder folder;
+    const auto path = folder.path() / "open.json";
+    ASSERT_TRUE(replace_file(path, "old"));
+
+    std::ifstream reader(path);
+    ASSERT_TRUE(reader.is_open());
+    const bool replaced = replace_file(path, "new");
+    reader.close();
+
+#ifdef _WIN32
+    /** @brief Windows refuses to rename over a file another handle keeps open without sharing
+     * deletion; the old content stays whole. */
+    EXPECT_FALSE(replaced);
+    EXPECT_EQ(read_text(path), "old");
+#else
+    EXPECT_TRUE(replaced);
+    EXPECT_EQ(read_text(path), "new");
+#endif
+    EXPECT_EQ(leftovers(folder.path()), 0u);
+}
+
+#ifndef _WIN32
+TEST(file_replace_test, the_target_keeps_its_permissions)
+{
+    test_support::storage_folder folder;
+    const auto path = folder.path() / "secret.json";
+    ASSERT_TRUE(replace_file(path, "old"));
+
+    namespace fs = std::filesystem;
+    fs::permissions(
+        path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+
+    ASSERT_TRUE(replace_file(path, "new"));
+    EXPECT_EQ(fs::status(path).permissions() & fs::perms::all,
+        fs::perms::owner_read | fs::perms::owner_write);
+}
+#endif

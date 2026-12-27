@@ -88,7 +88,7 @@ namespace {
             QObject::connect(
                 devices, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
                     const auto *row = qobject_cast<PowerStripListItem *>(devices->itemWidget(item));
-                    events.push_back("opened " + row->configuration().id);
+                    events.push_back("opened " + row->info().id);
                 });
             set_devices({"A", "B", "C"});
 
@@ -123,9 +123,9 @@ namespace {
 
             socket_page = add_page("socket_page");
             sockets = add_list(socket_page, "socket_list");
-            sokketter::power_strip_configuration power_strip;
+            sokketter::power_strip_info power_strip;
             power_strip.id = "A";
-            power_strip.name = "Alpha";
+            power_strip.settings.name = "Alpha";
             for (size_t index = 0; index < 2; ++index)
             {
                 sokketter::socket_configuration socket;
@@ -158,11 +158,11 @@ namespace {
             devices->clear();
             for (const auto &id : ids)
             {
-                sokketter::power_strip_configuration configuration;
-                configuration.id = id;
-                configuration.name = "Device " + id;
+                sokketter::power_strip_info info;
+                info.id = id;
+                info.settings.name = "Device " + id;
                 auto *item = new QListWidgetItem(devices);
-                auto *row = new PowerStripListItem(configuration);
+                auto *row = new PowerStripListItem(info);
                 item->setSizeHint(row->sizeHint());
                 devices->setItemWidget(item, row);
             }

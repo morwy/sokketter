@@ -1,8 +1,7 @@
 #include <database_storage.h>
 
-#include <devices/power_strip_base.h>
-#include <devices/power_strip_factory.h>
-#include <sokketter_core.h>
+#include <file_replace.h>
+#include <logging.h>
 
 #include <fstream>
 #include <json/json.hpp>
@@ -22,18 +21,6 @@ namespace sokketter {
         s.configurable_reset_msec = j.value("configurable-reset-msec", 0);
     }
 
-    NLOHMANN_JSON_SERIALIZE_ENUM(sokketter::power_strip_type,
-        {
-            {sokketter::power_strip_type::UNKNOWN, nullptr},
-            {sokketter::power_strip_type::ENERGENIE_EG_PMS, "ENERGENIE-EG-PMS"},
-            {sokketter::power_strip_type::ENERGENIE_EG_PMS2, "ENERGENIE-EG-PMS2"},
-            {sokketter::power_strip_type::ENERGENIE_EG_PMXX_LAN, "ENERGENIE-EG-PMXX-LAN"},
-            {sokketter::power_strip_type::GEMBIRD_SIS_PM, "GEMBIRD-SIS-PM"},
-            {sokketter::power_strip_type::GEMBIRD_MSIS_PM, "GEMBIRD-MSIS-PM"},
-            {sokketter::power_strip_type::GEMBIRD_MSIS_PM_2, "GEMBIRD-MSIS-PM2"},
-            {sokketter::power_strip_type::TEST_DEVICE, "TEST-DEVICE"},
-        })
-
     NLOHMANN_JSON_SERIALIZE_ENUM(sokketter::power_strip_authentication_type,
         {
             {sokketter::power_strip_authentication_type::UNKNOWN, nullptr},
@@ -41,151 +28,92 @@ namespace sokketter {
             {sokketter::power_strip_authentication_type::PASSWORD_ONLY, "PASSWORD-ONLY"},
         })
 
-    void to_json(nlohmann::json &j, const sokketter::power_strip &ps)
-    {
-        const auto configuration = ps.configuration();
-
-        /**
-         * @attention skip saving test devices.
-         */
-        if (configuration.type == sokketter::power_strip_type::TEST_DEVICE)
-        {
-            return;
-        }
-
-        std::vector<sokketter::socket_configuration> sockets = {};
-        for (const auto &socket : ps.sockets())
-        {
-            sockets.push_back(socket.configuration());
-        }
-
-        j = nlohmann::json{{"type", configuration.type}, {"id", configuration.id},
-            {"name", configuration.name}, {"description", configuration.description},
-            {"authentication-type", configuration.authentication.type},
-            {"authentication-password", configuration.authentication.password},
-            {"address", configuration.address},
-            {"sockets", sockets}};
-    }
-
-    void from_json(const nlohmann::json &j, sokketter::power_strip &ps)
-    {
-        auto configuration = ps.configuration();
-
-        configuration.type = j.value("type", sokketter::power_strip_type::UNKNOWN);
-        configuration.id = j.value("id", "");
-        configuration.name = j.value("name", "");
-        configuration.description = j.value("description", "");
-        configuration.address = j.value("address", "");
-        configuration.authentication.type =
-            j.value("authentication-type", sokketter::power_strip_authentication_type::UNKNOWN);
-        configuration.authentication.password = j.value("authentication-password", "");
-
-        ps.configure(configuration);
-
-        const auto &socket_configurations =
-            j.value("sockets", std::vector<sokketter::socket_configuration>());
-        if (socket_configurations.empty())
-        {
-            SPDLOG_LOGGER_ERROR(
-                SOKKETTER_LOGGER, "{}: Saved socket configuration is empty!", ps.to_string());
-            return;
-        }
-
-        auto &sockets = ps.sockets();
-
-        for (size_t index = 0; index < socket_configurations.size(); index++)
-        {
-            auto socket = sokketter::socket(socket_configurations[index]);
-            sockets.push_back(socket);
-        }
-    }
-
-    void to_json(nlohmann::json &j, const std::shared_ptr<sokketter::power_strip> &ptr)
-    {
-        if (ptr)
-        {
-            j = *ptr;
-        }
-        else
-        {
-            j = nullptr;
-        }
-    }
-
-    void from_json(const nlohmann::json &j, std::shared_ptr<sokketter::power_strip> &ptr)
-    {
-        if (j.is_null())
-        {
-            ptr = nullptr;
-        }
-        else
-        {
-            const auto &power_strip = j.get<sokketter::power_strip>();
-            ptr = power_strip_factory::create(power_strip.configuration().type);
-            if (auto *basePtr = dynamic_cast<power_strip_base *>(ptr.get()))
-            {
-                basePtr->copyFrom(power_strip);
-            }
-            else
-            {
-                SPDLOG_LOGGER_ERROR(
-                    SOKKETTER_LOGGER, "Failed casting power_strip to power_strip_base.");
-            }
-        }
-    }
 } // namespace sokketter
 
-auto database_storage::get() -> std::vector<std::shared_ptr<sokketter::power_strip>> &
-{
-    return m_devices;
-}
-
-auto database_storage::save() const -> void
-{
-    SPDLOG_LOGGER_DEBUG(
-        SOKKETTER_LOGGER, "Saving the device database to '{}' file.", path().string());
-
-    std::ofstream file(path().string());
-    if (!file.is_open())
+namespace {
+    auto to_json(const stored_power_strip &record) -> nlohmann::json
     {
-        SPDLOG_LOGGER_ERROR(
-            SOKKETTER_LOGGER, "Failed opening the device database file for writing!");
-        return;
+        return nlohmann::json{{"type", record.storage_key}, {"id", record.id},
+            {"name", record.settings.name}, {"description", record.settings.description},
+            {"authentication-type", record.authentication},
+            {"authentication-password", record.password}, {"address", record.address},
+            {"sockets", record.settings.sockets}};
     }
 
-    nlohmann::json j = m_devices;
-    file << j.dump(4);
-}
+    auto from_json(const nlohmann::json &j) -> stored_power_strip
+    {
+        stored_power_strip record;
 
-auto database_storage::load() -> void
+        /**
+         * @attention older versions wrote null for a type they did not know.
+         */
+        if (j.contains("type") && j["type"].is_string())
+        {
+            record.storage_key = j["type"].get<std::string>();
+        }
+
+        record.id = j.value("id", "");
+        record.settings.name = j.value("name", "");
+        record.settings.description = j.value("description", "");
+        record.address = j.value("address", "");
+        record.authentication =
+            j.value("authentication-type", sokketter::power_strip_authentication_type::UNKNOWN);
+        record.password = j.value("authentication-password", "");
+        record.settings.sockets =
+            j.value("sockets", std::vector<sokketter::socket_configuration>());
+
+        return record;
+    }
+} // namespace
+
+auto database_storage::load() -> std::optional<std::vector<stored_power_strip>>
 {
     SPDLOG_LOGGER_DEBUG(
         SOKKETTER_LOGGER, "Restoring the device database from '{}' file.", path().string());
 
-    m_devices.clear();
+    std::vector<stored_power_strip> records;
 
     if (!std::filesystem::exists(path()))
     {
         SPDLOG_LOGGER_INFO(
             SOKKETTER_LOGGER, "No device database file was found, skipping restoring.");
-        return;
+        return records;
     }
 
     std::ifstream file(path().string());
     if (!file.is_open())
     {
-        SPDLOG_LOGGER_ERROR(
-            SOKKETTER_LOGGER, "Failed opening the device database file for reading!");
-        return;
+        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+            "Failed opening the device database file for reading! It is not written in this "
+            "session, so changes of this session are not kept.");
+        return std::nullopt;
     }
 
-    nlohmann::json j;
     try
     {
+        nlohmann::json j;
         file >> j;
 
-        auto devices = j.get<std::vector<std::shared_ptr<sokketter::power_strip>>>();
-        m_devices = std::move(devices);
+        if (!j.is_array())
+        {
+            throw nlohmann::json::type_error::create(302, "the device database is not a list", &j);
+        }
+
+        for (const auto &entry : j)
+        {
+            /**
+             * @attention a null entry was written for a strip of an unknown type by older
+             * versions; it is dropped instead of becoming a device without a model.
+             */
+            if (entry.is_null())
+            {
+                SPDLOG_LOGGER_ERROR(
+                    SOKKETTER_LOGGER, "Skipping an empty entry of the device database.");
+                continue;
+            }
+
+            records.push_back(from_json(entry));
+        }
     }
     catch (const nlohmann::json::exception &exception)
     {
@@ -193,29 +121,43 @@ auto database_storage::load() -> void
             "Failed restoring the device database from '{}' file: {}. Starting with an empty "
             "database.",
             path().string(), exception.what());
+        records.clear();
     }
+
+    return records;
 }
 
-auto database_storage::remove(std::shared_ptr<sokketter::power_strip> &power_strip) -> void
+auto database_storage::save(const std::vector<stored_power_strip> &records) -> bool
 {
-    m_devices.erase(
-        std::remove_if(m_devices.begin(), m_devices.end(),
-            [&](const std::shared_ptr<sokketter::power_strip> &ptr) { return ptr == power_strip; }),
-        m_devices.end());
-}
+    SPDLOG_LOGGER_DEBUG(
+        SOKKETTER_LOGGER, "Saving the device database to '{}' file.", path().string());
 
-auto database_storage::release_resources() -> void
-{
-    SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "Releasing device database resources.");
-
-    for (auto &device : m_devices)
+    /**
+     * @attention the text is created before the file is touched: a name that is not valid UTF-8
+     * makes the conversion fail, and the previous file then stays as it was.
+     */
+    std::string content;
+    try
     {
-        device.reset();
-        device = nullptr;
+        nlohmann::json j = nlohmann::json::array();
+        for (const auto &record : records)
+        {
+            j.push_back(to_json(record));
+        }
+        content = j.dump(4);
     }
+    catch (const nlohmann::json::exception &exception)
+    {
+        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+            "Failed converting the device database, the file is not written: {}.",
+            exception.what());
+        return false;
+    }
+
+    return replace_file(path(), content);
 }
 
-auto database_storage::path() const -> std::filesystem::path
+auto database_storage::path() -> std::filesystem::path
 {
     return sokketter::storage_path() / "devices.json";
 }

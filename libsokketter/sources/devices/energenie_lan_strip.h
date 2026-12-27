@@ -1,31 +1,42 @@
-#ifndef ENERGENIE_EG_PMXX_LAN_H
-#define ENERGENIE_EG_PMXX_LAN_H
+#ifndef ENERGENIE_LAN_STRIP_H
+#define ENERGENIE_LAN_STRIP_H
 
 #pragma once
 
-#include <devices/energenie_eg_base.h>
-#include <sokketter_core.h>
+#include <devices/power_strip_base.h>
+#include <devices/power_strip_model.h>
+#include <logging.h>
 
 #include <spdlog/spdlog.h>
 
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
 
-class energenie_eg_pmxx_lan : public energenie_eg_base
+/**
+ * @brief an Energenie EG-PMxx-LAN power strip, reached over its web interface.
+ */
+class energenie_lan_strip : public power_strip_base
 {
 public:
-    energenie_eg_pmxx_lan();
-    ~energenie_eg_pmxx_lan();
+    energenie_lan_strip(const power_strip_model &model, persist_function persist);
+    ~energenie_lan_strip() override;
 
     auto initialize(std::shared_ptr<kommpot::device_communication> communication) -> bool override;
 
-    [[nodiscard]] auto try_authenticate() -> bool override;
-
-    static auto identification() -> const kommpot::http_device_identification;
+protected:
+    auto write_power(size_t socket, bool on) -> sokketter::operation_result override;
+    auto read_power(size_t socket) -> sokketter::socket_reading override;
+    auto check_password(const std::string &password) -> sokketter::operation_result override;
 
 private:
+    /**
+     * @brief runs inside a logged-in session and gets the login page's response.
+     */
+    using session_action = std::function<sokketter::operation_result(std::string &response)>;
+
     /**
      * @brief maximum time in milliseconds allowed for connecting to and communicating with the
      * device.
@@ -55,15 +66,22 @@ private:
      */
     std::mutex m_communication_mutex;
 
-    auto power_socket(size_t index, bool is_toggled) -> bool override;
-    auto socket_status(size_t index) -> std::optional<bool> override;
-
     /**
      * @brief performs a single status query and refreshes the cached socket states.
      *
      * Caller must hold @ref m_communication_mutex.
      */
-    auto refresh_socket_states() -> bool;
+    auto refresh_socket_states(const std::shared_ptr<kommpot::device_communication> &communication)
+        -> sokketter::operation_result;
+
+    /**
+     * @brief opens the connection, logs in, runs the action, logs out and closes, whatever the
+     * outcome.
+     * @param action may be empty, to only check the password.
+     * @attention caller must hold @ref m_communication_mutex.
+     */
+    auto with_session(const std::shared_ptr<kommpot::device_communication> &communication,
+        const std::string &password, const session_action &action) -> sokketter::operation_result;
 
     /**
      * @brief refreshes the cached socket states from a page containing the "sockstates" list.
@@ -74,11 +92,13 @@ private:
     /**
      * @brief performs a request and drains its response body.
      */
-    auto request(const kommpot::http_transfer_type &type, const std::string &resource_path,
+    auto request(const std::shared_ptr<kommpot::device_communication> &communication,
+        const kommpot::http_transfer_type &type, const std::string &resource_path,
         const std::string &body, std::string &response) -> bool;
 
-    auto login(const std::string &password, std::string &response) -> bool;
-    auto logout() -> void;
+    auto login(const std::shared_ptr<kommpot::device_communication> &communication,
+        const std::string &password, std::string &response) -> sokketter::operation_result;
+    auto logout(const std::shared_ptr<kommpot::device_communication> &communication) -> void;
 
     /**
      * @brief extracts the socket states from the "sockstates = [x,x,x,x]" declaration of the status
@@ -87,4 +107,4 @@ private:
     static auto parse_socket_states(const std::string &body) -> std::vector<bool>;
 };
 
-#endif // ENERGENIE_EG_PMXX_LAN_H
+#endif // ENERGENIE_LAN_STRIP_H

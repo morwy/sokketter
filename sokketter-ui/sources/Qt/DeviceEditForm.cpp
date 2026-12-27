@@ -1,15 +1,14 @@
 #include "DeviceEditForm.h"
 #include "ui_DeviceEditForm.h"
 
-DeviceEditForm::DeviceEditForm(
-    const sokketter::power_strip_configuration &configuration, QWidget *parent)
+DeviceEditForm::DeviceEditForm(const sokketter::power_strip_settings &settings, QWidget *parent)
     : QWidget(parent)
     , m_ui(new Ui::DeviceEditForm)
 {
     m_ui->setupUi(this);
 
-    m_ui->device_name_line_edit->setText(QString::fromStdString(configuration.name));
-    m_ui->device_description_line_edit->setText(QString::fromStdString(configuration.description));
+    m_ui->device_name_line_edit->setText(QString::fromStdString(settings.name));
+    m_ui->device_description_line_edit->setText(QString::fromStdString(settings.description));
 }
 
 DeviceEditForm::~DeviceEditForm()
@@ -17,12 +16,12 @@ DeviceEditForm::~DeviceEditForm()
     delete m_ui;
 }
 
-auto DeviceEditForm::configuration() const -> sokketter::power_strip_configuration
+auto DeviceEditForm::name() const -> std::string
 {
-    auto configuration = sokketter::power_strip_configuration();
+    return m_ui->device_name_line_edit->text().toStdString();
+}
 
-    configuration.name = m_ui->device_name_line_edit->text().toStdString();
-    configuration.description = m_ui->device_description_line_edit->text().toStdString();
-
-    return configuration;
+auto DeviceEditForm::description() const -> std::string
+{
+    return m_ui->device_description_line_edit->text().toStdString();
 }

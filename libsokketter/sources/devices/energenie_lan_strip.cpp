@@ -1,45 +1,24 @@
-#include "energenie_eg_pmxx_lan.h"
+#include "energenie_lan_strip.h"
 
 #include <array>
 #include <sstream>
 #include <string>
 #include <vector>
 
-energenie_eg_pmxx_lan::energenie_eg_pmxx_lan()
+energenie_lan_strip::energenie_lan_strip(const power_strip_model &model, persist_function persist)
+    : power_strip_base(model, std::move(persist))
 {
     SPDLOG_LOGGER_DEBUG(
         SOKKETTER_LOGGER, "{}: constructed object {}.", __FUNCTION__, static_cast<void *>(this));
-
-    m_configuration.type = sokketter::power_strip_type::ENERGENIE_EG_PMXX_LAN;
-    m_configuration.authentication.type = sokketter::power_strip_authentication_type::PASSWORD_ONLY;
-
-    /**
-     * Configure sockets.
-     */
-    m_socket_number = 4;
-
-    for (size_t socket_index = 1; socket_index < m_socket_number + 1; socket_index++)
-    {
-        sokketter::socket socket(socket_index,
-            std::bind(&energenie_eg_pmxx_lan::power_socket, this, std::placeholders::_1,
-                std::placeholders::_2),
-            std::bind(&energenie_eg_pmxx_lan::socket_status, this, std::placeholders::_1));
-        m_sockets.push_back(socket);
-    }
 }
 
-energenie_eg_pmxx_lan::~energenie_eg_pmxx_lan()
+energenie_lan_strip::~energenie_lan_strip()
 {
-    if (SOKKETTER_LOGGER == nullptr)
-    {
-        return;
-    }
-
     SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "{}: destructed object {}.", this->to_string(),
         static_cast<void *>(this));
 }
 
-auto energenie_eg_pmxx_lan::initialize(std::shared_ptr<kommpot::device_communication> communication)
+auto energenie_lan_strip::initialize(std::shared_ptr<kommpot::device_communication> communication)
     -> bool
 {
     if (communication == nullptr)
@@ -67,14 +46,9 @@ auto energenie_eg_pmxx_lan::initialize(std::shared_ptr<kommpot::device_communica
     configuration.timeout_ms = HTTP_TIMEOUT_MSECS;
     communication->set_configuration(configuration);
 
-    {
-        const std::lock_guard<std::mutex> state_lock(m_state_mutex);
-        m_serial_number = identification->mac;
-    }
-
-    update_configuration([&identification](sokketter::power_strip_configuration &configuration) {
-        configuration.id = identification->mac;
-        configuration.address = identification->address;
+    update_state([&identification](strip_state &state) {
+        state.id = identification->mac;
+        state.address = identification->address;
     });
 
     SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "{}: initialization.", this->to_string());
@@ -82,96 +56,68 @@ auto energenie_eg_pmxx_lan::initialize(std::shared_ptr<kommpot::device_communica
     return true;
 }
 
-auto energenie_eg_pmxx_lan::try_authenticate() -> bool
+auto energenie_lan_strip::check_password(const std::string &password) -> sokketter::operation_result
 {
     SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "{}: trying to authenticate.", this->to_string());
 
     const std::lock_guard<std::mutex> lock(m_communication_mutex);
 
-    if (m_communication == nullptr)
+    const auto communication = this->communication();
+    if (communication == nullptr)
     {
-        return false;
+        return sokketter::operation_result::NOT_CONNECTED;
     }
 
-    if (!m_communication->open())
-    {
-        SPDLOG_LOGGER_ERROR(
-            SOKKETTER_LOGGER, "{}: failed to open the HTTP session.", this->to_string());
-        return false;
-    }
-
-    const auto authentication_password = this->configuration().authentication.password;
-
-    std::string response = "";
-    const bool is_logged_in = login(authentication_password, response);
-
-    logout();
-
-    m_communication->close();
+    const auto result = with_session(communication, password, nullptr);
 
     SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "{}: authentication: {}.", this->to_string(),
-        is_logged_in ? "success" : "failure");
+        result == sokketter::operation_result::OK ? "success" : "failure");
 
-    return is_logged_in;
+    return result;
 }
 
-auto energenie_eg_pmxx_lan::identification() -> const kommpot::http_device_identification
+auto energenie_lan_strip::write_power(size_t socket, bool on) -> sokketter::operation_result
 {
-    kommpot::http_device_identification identification;
+    const size_t index = socket + 1;
+    const bool is_toggled = on;
 
-    identification.address = "*";
-    identification.port = 80;
-    identification.mac = "88:B6:27:*";
-
-    return identification;
-}
-
-auto energenie_eg_pmxx_lan::power_socket(size_t index, bool is_toggled) -> bool
-{
     const std::lock_guard<std::mutex> lock(m_communication_mutex);
 
-    if (m_communication == nullptr)
+    const auto communication = this->communication();
+    if (communication == nullptr)
     {
         SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER,
             "{}: skipping powering socket due to disconnected status.", this->to_string(), index);
-        return false;
+        return sokketter::operation_result::NOT_CONNECTED;
     }
 
     SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "{}: powering socket {} {}.", this->to_string(), index,
         is_toggled ? "on" : "off");
 
-    const auto authentication_password = this->configuration().authentication.password;
+    const auto authentication_password = password();
     if (authentication_password.empty())
     {
         SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "{}: no password provided for powering socket {}.",
             this->to_string(), index);
-        return false;
-    }
-
-    if (!m_communication->open())
-    {
-        SPDLOG_LOGGER_ERROR(
-            SOKKETTER_LOGGER, "{}: failed to open the HTTP session.", this->to_string());
-        return false;
+        return sokketter::operation_result::PASSWORD_MISSING;
     }
 
     std::string response = "";
-    bool result = login(authentication_password, response);
-    if (result)
-    {
-        const std::string body = "cte" + std::to_string(index) + "=" + (is_toggled ? "1" : "0");
-        result = request(kommpot::http_transfer_type::POST, "/", body, response);
-    }
+    const auto result = with_session(communication, authentication_password,
+        [this, &communication, index, is_toggled, &response](std::string &session_response) {
+            const std::string body = "cte" + std::to_string(index) + "=" + (is_toggled ? "1" : "0");
+            const bool is_written = request(
+                communication, kommpot::http_transfer_type::POST, "/", body, session_response);
+            response = session_response;
+            return is_written ? sokketter::operation_result::OK
+                              : sokketter::operation_result::TRANSFER_FAILED;
+        });
 
-    logout();
-
-    m_communication->close();
-
-    if (!result)
+    if (result != sokketter::operation_result::OK)
     {
         SPDLOG_LOGGER_ERROR(
             SOKKETTER_LOGGER, "{}: failed powering socket {}.", this->to_string(), index);
-        return false;
+        return result;
     }
 
     /**
@@ -184,19 +130,22 @@ auto energenie_eg_pmxx_lan::power_socket(size_t index, bool is_toggled) -> bool
         m_socket_states_time = std::chrono::steady_clock::now();
     }
 
-    return true;
+    return sokketter::operation_result::OK;
 }
 
-auto energenie_eg_pmxx_lan::socket_status(size_t index) -> std::optional<bool>
+auto energenie_lan_strip::read_power(size_t socket) -> sokketter::socket_reading
 {
+    const size_t index = socket + 1;
+
     const std::lock_guard<std::mutex> lock(m_communication_mutex);
 
-    if (m_communication == nullptr)
+    const auto communication = this->communication();
+    if (communication == nullptr)
     {
         SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER,
             "{}: skipping checking socket status due to disconnected status.", this->to_string(),
             index);
-        return std::nullopt;
+        return {sokketter::operation_result::NOT_CONNECTED, std::nullopt};
     }
 
     const bool cache_fresh =
@@ -208,11 +157,12 @@ auto energenie_eg_pmxx_lan::socket_status(size_t index) -> std::optional<bool>
         SPDLOG_LOGGER_DEBUG(
             SOKKETTER_LOGGER, "{}: checking socket {} status.", this->to_string(), index);
 
-        if (!refresh_socket_states())
+        const auto result = refresh_socket_states(communication);
+        if (result != sokketter::operation_result::OK)
         {
             SPDLOG_LOGGER_ERROR(
                 SOKKETTER_LOGGER, "{}: failed reading socket {} status.", this->to_string(), index);
-            return std::nullopt;
+            return {result, std::nullopt};
         }
     }
 
@@ -220,45 +170,66 @@ auto energenie_eg_pmxx_lan::socket_status(size_t index) -> std::optional<bool>
     {
         SPDLOG_LOGGER_ERROR(
             SOKKETTER_LOGGER, "{}: socket {} status is not available.", this->to_string(), index);
-        return std::nullopt;
+        return {sokketter::operation_result::INVALID_SOCKET, std::nullopt};
     }
 
-    return m_socket_states[index - 1];
+    return {sokketter::operation_result::OK, static_cast<bool>(m_socket_states[index - 1])};
 }
 
-auto energenie_eg_pmxx_lan::refresh_socket_states() -> bool
+auto energenie_lan_strip::refresh_socket_states(
+    const std::shared_ptr<kommpot::device_communication> &communication)
+    -> sokketter::operation_result
 {
-    const auto authentication_password = this->configuration().authentication.password;
+    const auto authentication_password = password();
     if (authentication_password.empty())
     {
         SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "{}: no password provided for reading socket states.",
             this->to_string());
-        return false;
-    }
-
-    if (!m_communication->open())
-    {
-        SPDLOG_LOGGER_ERROR(
-            SOKKETTER_LOGGER, "{}: failed to open the HTTP session.", this->to_string());
-        return false;
+        return sokketter::operation_result::PASSWORD_MISSING;
     }
 
     std::string response = "";
-    const bool is_logged_in = login(authentication_password, response);
+    const auto result = with_session(
+        communication, authentication_password, [&response](std::string &session_response) {
+            response = session_response;
+            return sokketter::operation_result::OK;
+        });
 
-    logout();
-
-    m_communication->close();
-
-    if (!is_logged_in)
+    if (result != sokketter::operation_result::OK)
     {
-        return false;
+        return result;
     }
 
-    return update_states_from_response(response);
+    return update_states_from_response(response) ? sokketter::operation_result::OK
+                                                 : sokketter::operation_result::TRANSFER_FAILED;
 }
 
-auto energenie_eg_pmxx_lan::update_states_from_response(const std::string &body) -> bool
+auto energenie_lan_strip::with_session(
+    const std::shared_ptr<kommpot::device_communication> &communication,
+    const std::string &password, const session_action &action) -> sokketter::operation_result
+{
+    if (!communication->open())
+    {
+        SPDLOG_LOGGER_ERROR(
+            SOKKETTER_LOGGER, "{}: failed to open the HTTP session.", this->to_string());
+        return sokketter::operation_result::UNREACHABLE;
+    }
+
+    std::string response = "";
+    auto result = login(communication, password, response);
+    if (result == sokketter::operation_result::OK && action)
+    {
+        result = action(response);
+    }
+
+    logout(communication);
+
+    communication->close();
+
+    return result;
+}
+
+auto energenie_lan_strip::update_states_from_response(const std::string &body) -> bool
 {
     const std::vector<bool> states = parse_socket_states(body);
     if (states.empty())
@@ -273,8 +244,10 @@ auto energenie_eg_pmxx_lan::update_states_from_response(const std::string &body)
     return true;
 }
 
-auto energenie_eg_pmxx_lan::request(const kommpot::http_transfer_type &type,
-    const std::string &resource_path, const std::string &body, std::string &response) -> bool
+auto energenie_lan_strip::request(
+    const std::shared_ptr<kommpot::device_communication> &communication,
+    const kommpot::http_transfer_type &type, const std::string &resource_path,
+    const std::string &body, std::string &response) -> bool
 {
     response.clear();
 
@@ -290,7 +263,7 @@ auto energenie_eg_pmxx_lan::request(const kommpot::http_transfer_type &type,
 
     kommpot::transfer_configuration configuration = http_configuration;
 
-    if (!m_communication->write(configuration, nullptr, 0))
+    if (!communication->write(configuration, nullptr, 0))
     {
         return false;
     }
@@ -303,7 +276,7 @@ auto energenie_eg_pmxx_lan::request(const kommpot::http_transfer_type &type,
     }
 
     std::array<char, RESPONSE_CHUNK_SIZE_BYTES> chunk = {};
-    while (m_communication->read(configuration, chunk.data(), chunk.size()))
+    while (communication->read(configuration, chunk.data(), chunk.size()))
     {
         response.append(chunk.data(), performed_configuration->bytes_read);
     }
@@ -311,11 +284,13 @@ auto energenie_eg_pmxx_lan::request(const kommpot::http_transfer_type &type,
     return true;
 }
 
-auto energenie_eg_pmxx_lan::login(const std::string &password, std::string &response) -> bool
+auto energenie_lan_strip::login(const std::shared_ptr<kommpot::device_communication> &communication,
+    const std::string &password, std::string &response) -> sokketter::operation_result
 {
-    if (!request(kommpot::http_transfer_type::POST, "/login.html", "pw=" + password, response))
+    if (!request(communication, kommpot::http_transfer_type::POST, "/login.html", "pw=" + password,
+            response))
     {
-        return false;
+        return sokketter::operation_result::TRANSFER_FAILED;
     }
 
     const std::string marker = "action=\"/login.html\"";
@@ -325,19 +300,20 @@ auto energenie_eg_pmxx_lan::login(const std::string &password, std::string &resp
         /**
          * Authentication failed if login form is present in the response.
          */
-        return false;
+        return sokketter::operation_result::PASSWORD_REJECTED;
     }
 
-    return true;
+    return sokketter::operation_result::OK;
 }
 
-auto energenie_eg_pmxx_lan::logout() -> void
+auto energenie_lan_strip::logout(
+    const std::shared_ptr<kommpot::device_communication> &communication) -> void
 {
     std::string response = "";
-    request(kommpot::http_transfer_type::GET, "/login.html", "", response);
+    request(communication, kommpot::http_transfer_type::GET, "/login.html", "", response);
 }
 
-auto energenie_eg_pmxx_lan::parse_socket_states(const std::string &body) -> std::vector<bool>
+auto energenie_lan_strip::parse_socket_states(const std::string &body) -> std::vector<bool>
 {
     std::vector<bool> states;
 

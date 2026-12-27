@@ -9,8 +9,7 @@
 #include <QPixmap>
 #include <QStyleHints>
 
-PowerStripListItem::PowerStripListItem(
-    const sokketter::power_strip_configuration &configuration, QWidget *parent)
+PowerStripListItem::PowerStripListItem(const sokketter::power_strip_info &info, QWidget *parent)
     : QWidget(parent)
     , m_ui(new Ui::PowerStripListItem)
 {
@@ -23,7 +22,7 @@ PowerStripListItem::PowerStripListItem(
     m_ui->type_n_address_label->setElideMode(Qt::ElideRight);
     m_ui->description_label->setElideMode(Qt::ElideRight);
 
-    configure(configuration);
+    configure(info);
     setThemeAccordingToMode();
 }
 
@@ -32,20 +31,18 @@ PowerStripListItem::~PowerStripListItem()
     delete m_ui;
 }
 
-auto PowerStripListItem::configure(const sokketter::power_strip_configuration &configuration)
-    -> void
+auto PowerStripListItem::configure(const sokketter::power_strip_info &info) -> void
 {
-    m_configuration = configuration;
+    m_info = info;
 
-    m_ui->name_label->setText(QString::fromStdString(configuration.name));
+    m_ui->name_label->setText(QString::fromStdString(info.settings.name));
 
-    m_ui->type_n_address_label->setText(
-        QString::fromStdString(sokketter::power_strip_type_to_string(configuration.type)));
+    m_ui->type_n_address_label->setText(QString::fromStdString(info.model));
 
-    if (!configuration.description.empty())
+    if (!info.settings.description.empty())
     {
         m_ui->description_label->show();
-        m_ui->description_label->setText(QString::fromStdString(configuration.description));
+        m_ui->description_label->setText(QString::fromStdString(info.settings.description));
     }
     else
     {
@@ -53,9 +50,9 @@ auto PowerStripListItem::configure(const sokketter::power_strip_configuration &c
     }
 }
 
-auto PowerStripListItem::configuration() const -> const sokketter::power_strip_configuration &
+auto PowerStripListItem::info() const -> const sokketter::power_strip_info &
 {
-    return m_configuration;
+    return m_info;
 }
 
 auto PowerStripListItem::state() const -> std::optional<bool>
@@ -85,12 +82,11 @@ void PowerStripListItem::set_state(const bool is_on) const
 
 auto PowerStripListItem::update_type_n_address_label(bool is_on) const -> void
 {
-    auto type_n_address =
-        QString::fromStdString(sokketter::power_strip_type_to_string(m_configuration.type));
+    auto type_n_address = QString::fromStdString(m_info.model);
 
-    if (is_on && !m_configuration.address.empty())
+    if (is_on && !m_info.address.empty())
     {
-        type_n_address += ", available at " + QString::fromStdString(m_configuration.address);
+        type_n_address += ", available at " + QString::fromStdString(m_info.address);
     }
 
     m_ui->type_n_address_label->setText(type_n_address);
