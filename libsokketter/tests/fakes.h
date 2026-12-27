@@ -240,7 +240,8 @@ namespace fakes {
         auto start() -> bool override;
 
         /**
-         * @brief like kommpot::deinitialize(): releases held searches and waits for them.
+         * @brief like kommpot::deinitialize(): releases held searches and waits for them; blocking
+         * searches are released too.
          */
         auto stop() -> void override;
 
@@ -313,13 +314,24 @@ namespace fakes {
             int count, std::chrono::milliseconds timeout = std::chrono::seconds(10)) -> bool;
 
         /**
+         * @brief holds or releases the blocking searches.
+         * @param hold while true, find() waits before it searches.
+         */
+        auto hold_blocking(bool hold) -> void;
+
+        /**
+         * @brief the number of find() calls waiting because of hold_blocking().
+         */
+        std::atomic_int blocking_waiting = 0;
+
+        /**
          * @brief searches scheduled while this is set never report COMPLETED.
          */
         std::atomic_bool skip_completion = false;
 
     private:
         /**
-         * @brief guards the hold, the stopping flag and the threads.
+         * @brief guards the holds, the stopping flag and the threads.
          */
         std::mutex m_mutex;
 
@@ -332,6 +344,19 @@ namespace fakes {
          * @brief true while asynchronous searches are held.
          */
         bool m_hold = false;
+
+        /**
+         * @brief true while blocking searches are held.
+         */
+        bool m_hold_blocking = false;
+
+        /**
+         * @brief finds the present simulated strips that match, without counting or holding.
+         * @param identifications what to search for.
+         * @return new connections to the matching strips.
+         */
+        auto find_matching(const std::vector<kommpot::device_identification> &identifications)
+            -> communications;
 
         /**
          * @brief true once stop() released the held searches.

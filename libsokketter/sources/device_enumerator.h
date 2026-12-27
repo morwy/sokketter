@@ -62,13 +62,16 @@ public:
      * @param filter the buses to search; stored strips of the other buses are detached.
      * @return the whole database sorted by name, as a copy of the device pointers that stays
      * valid independently of any concurrent enumeration.
+     * @attention waits for a running search first: only one search runs at a time. Called from a
+     * search callback, it returns the known strips without searching, as waiting for the search
+     * that runs the callback would never end.
      */
     auto run(const sokketter::device_filter &filter = {})
         -> std::vector<std::shared_ptr<sokketter::power_strip>>;
 
     /**
-     * @brief searches on the search thread; the latest request waiting behind a running search
-     * wins.
+     * @brief searches on the search thread; the latest request waiting behind a running search,
+     * blocking or not, wins.
      * @param filter the buses to search; stored strips of the other buses are detached.
      * @param device_cb receives the whole list of known strips each time it changed.
      * @param status_cb receives the progress of the search, ending with COMPLETED.
@@ -161,9 +164,19 @@ private:
     std::shared_ptr<const enumeration_request> m_pending_request;
 
     /**
-     * @brief guards the pending request and the end of an enumeration.
+     * @brief guards the pending request, the end of an enumeration and m_blocking_run.
      */
     std::mutex m_enumeration_pending_mutex;
+
+    /**
+     * @brief true while run() searches; guarded by m_enumeration_pending_mutex.
+     */
+    bool m_blocking_run = false;
+
+    /**
+     * @brief signalled whenever a search ends, so that a waiting run() can start.
+     */
+    std::condition_variable m_search_idle_cv;
 
     /**
      * @brief guards the generations and the wait on m_enumeration_completion_cv.
@@ -200,6 +213,28 @@ private:
      * completion that would never arrive, so that joining it during shutdown cannot hang.
      */
     std::atomic_bool m_search_thread_abort = false;
+
+    /**
+     * @brief the blocking search of run(), once no other search runs.
+     * @param filter the buses to search.
+     * @return the whole database sorted by name, without the strips the filter leaves out.
+     */
+    auto run_blocking(const sokketter::device_filter &filter)
+        -> std::vector<std::shared_ptr<sokketter::power_strip>>;
+
+    /**
+     * @brief ends the blocking search of run(), and starts a background search that was requested
+     * meanwhile.
+     */
+    auto finish_blocking_run() -> void;
+
+    /**
+     * @brief starts the search thread for a request.
+     * @param request the first request the thread runs; it then runs the pending ones.
+     * @attention the caller holds m_search_thread_mutex and has set m_search_running.
+     */
+    auto launch_search_thread_locked(const std::shared_ptr<const enumeration_request> &request)
+        -> void;
 
     /**
      * @brief runs one full enumeration synchronously on the search thread: the blocking USB

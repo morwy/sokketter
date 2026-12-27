@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <type_traits>
+#include <utility>
 
 namespace {
     /**
@@ -17,6 +18,90 @@ namespace {
         -> std::vector<std::shared_ptr<sokketter::power_strip>>
     {
         return std::vector<std::shared_ptr<sokketter::power_strip>>(strips.begin(), strips.end());
+    }
+
+    /**
+     * @brief removes the strips the filter leaves out.
+     * @param strips the list to filter.
+     * @param filter the buses to keep.
+     * @return the strips on the included buses, in the same order.
+     */
+    auto only_included(std::vector<std::shared_ptr<sokketter::power_strip>> strips,
+        const sokketter::device_filter &filter)
+        -> std::vector<std::shared_ptr<sokketter::power_strip>>
+    {
+        strips.erase(std::remove_if(strips.begin(), strips.end(),
+                         [&filter](const std::shared_ptr<sokketter::power_strip> &strip) {
+                             return !filter.includes(strip->info().bus);
+                         }),
+            strips.end());
+
+        return strips;
+    }
+
+    /**
+     * @brief true while this thread runs an application's search callback.
+     */
+    thread_local bool t_in_search_callback = false;
+
+    /**
+     * @brief marks this thread as running an application's search callback for as long as it
+     * lives.
+     */
+    struct search_callback_scope
+    {
+        /**
+         * @brief marks the thread.
+         */
+        search_callback_scope()
+            : m_previous(t_in_search_callback)
+        {
+            t_in_search_callback = true;
+        }
+
+        /**
+         * @brief restores the previous mark.
+         */
+        ~search_callback_scope()
+        {
+            t_in_search_callback = m_previous;
+        }
+
+        /**
+         * @brief not copyable: the mark is restored once.
+         */
+        search_callback_scope(const search_callback_scope &) = delete;
+
+        /**
+         * @brief not copyable: the mark is restored once.
+         */
+        auto operator=(const search_callback_scope &) -> search_callback_scope & = delete;
+
+    private:
+        /**
+         * @brief the mark before this scope.
+         */
+        bool m_previous = false;
+    };
+
+    /**
+     * @brief wraps an application's callback, so that the library knows when it runs inside one.
+     * @tparam callback the callback's type.
+     * @param inner the application's callback; may be empty.
+     * @return the wrapped callback, or an empty one if inner is empty.
+     */
+    template<typename callback>
+    auto marked(callback inner) -> callback
+    {
+        if (!inner)
+        {
+            return nullptr;
+        }
+
+        return [inner = std::move(inner)](auto &&...arguments) {
+            const search_callback_scope scope;
+            inner(std::forward<decltype(arguments)>(arguments)...);
+        };
     }
 } // namespace
 
@@ -60,6 +145,82 @@ auto device_enumerator::stop() -> void
 }
 
 auto device_enumerator::run(const sokketter::device_filter &filter)
+    -> std::vector<std::shared_ptr<sokketter::power_strip>>
+{
+    /**
+     * @attention a search callback runs while its search is not over yet: waiting for that search
+     * here would never end, so a callback gets the known strips without a new search.
+     */
+    if (t_in_search_callback)
+    {
+        SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
+            "A device search was requested from a search callback; returning the known devices "
+            "without searching.");
+        return only_included(to_public(m_registry.snapshot()), filter);
+    }
+
+    /**
+     * @brief only one search runs at a time: a blocking search waits for a running background
+     * search, and a background search requested meanwhile waits for the blocking one. Otherwise
+     * each would detach the strips that only the other one found.
+     */
+    {
+        std::unique_lock<std::mutex> pending_lock(m_enumeration_pending_mutex);
+        m_search_idle_cv.wait(
+            pending_lock, [this]() { return !m_search_running && !m_blocking_run; });
+        m_blocking_run = true;
+    }
+
+    /**
+     * @brief ends the blocking search however run_blocking() returns.
+     */
+    struct blocking_run_scope
+    {
+        /**
+         * @brief the enumerator whose blocking search runs.
+         */
+        device_enumerator &enumerator;
+
+        /**
+         * @brief ends the blocking search and starts a background search that waited for it.
+         */
+        ~blocking_run_scope()
+        {
+            enumerator.finish_blocking_run();
+        }
+    };
+    const blocking_run_scope scope{*this};
+
+    return run_blocking(filter);
+}
+
+auto device_enumerator::finish_blocking_run() -> void
+{
+    const std::lock_guard<std::mutex> thread_lock(m_search_thread_mutex);
+
+    std::shared_ptr<const enumeration_request> next = nullptr;
+    {
+        const std::lock_guard<std::mutex> pending_lock(m_enumeration_pending_mutex);
+
+        m_blocking_run = false;
+
+        if (m_has_pending_request && !m_search_thread_abort)
+        {
+            next = std::move(m_pending_request);
+            m_search_running = true;
+        }
+
+        m_has_pending_request = false;
+        m_search_idle_cv.notify_all();
+    }
+
+    if (next != nullptr)
+    {
+        launch_search_thread_locked(next);
+    }
+}
+
+auto device_enumerator::run_blocking(const sokketter::device_filter &filter)
     -> std::vector<std::shared_ptr<sokketter::power_strip>>
 {
     /**
@@ -107,13 +268,7 @@ auto device_enumerator::run(const sokketter::device_filter &filter)
             result = std::move(devices_copy);
         });
 
-    result.erase(std::remove_if(result.begin(), result.end(),
-                     [&filter](const std::shared_ptr<sokketter::power_strip> &strip) {
-                         return !filter.includes(strip->info().bus);
-                     }),
-        result.end());
-
-    return result;
+    return only_included(std::move(result), filter);
 }
 
 auto device_enumerator::start(const sokketter::device_filter &filter,
@@ -137,8 +292,8 @@ auto device_enumerator::start(const sokketter::device_filter &filter,
     {
         const std::lock_guard<std::mutex> pending_lock(m_enumeration_pending_mutex);
 
-        request = std::make_shared<enumeration_request>(
-            enumeration_request{filter, std::move(device_cb), std::move(status_cb)});
+        request = std::make_shared<enumeration_request>(enumeration_request{
+            filter, marked(std::move(device_cb)), marked(std::move(status_cb))});
 
         /**
          * @brief a request arriving while an enumeration is running is not dropped but stored as
@@ -148,7 +303,7 @@ auto device_enumerator::start(const sokketter::device_filter &filter,
          * m_search_running, so that a request arriving just as an enumeration ends cannot slip
          * through the running check and get lost.
          */
-        if (m_search_running)
+        if (m_search_running || m_blocking_run)
         {
             SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER,
                 "Device enumeration is already running, the request will be executed as soon as "
@@ -162,6 +317,12 @@ auto device_enumerator::start(const sokketter::device_filter &filter,
         m_search_running = true;
     }
 
+    launch_search_thread_locked(request);
+}
+
+auto device_enumerator::launch_search_thread_locked(
+    const std::shared_ptr<const enumeration_request> &request) -> void
+{
     /**
      * @brief the previous enumeration has already finished (m_search_running was false), so
      * joining its thread is immediate and only reclaims the thread object.
@@ -199,6 +360,7 @@ auto device_enumerator::start(const sokketter::device_filter &filter,
 
             m_has_pending_request = false;
             m_search_running = false;
+            m_search_idle_cv.notify_all();
             break;
         }
     });

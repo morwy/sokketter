@@ -43,23 +43,45 @@ auto device_registry::open() -> bool
 
 auto device_registry::close() -> bool
 {
-    const std::lock_guard<std::mutex> lock(m_mutex);
+    const std::lock_guard<std::mutex> write_lock(m_write_mutex);
 
-    const bool is_saved = save_locked();
+    std::optional<std::vector<stored_power_strip>> records;
 
-    SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "Releasing device database resources.");
+    /**
+     * @attention the strips are destroyed after both locks are released, so that closing their
+     * connections never runs under the list's mutex.
+     */
+    strips released;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
 
-    m_strips.clear();
-    m_is_open = false;
+        records = records_locked();
 
-    return is_saved;
+        SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "Releasing device database resources.");
+
+        released.swap(m_strips);
+        m_is_open = false;
+    }
+
+    return records.has_value() && database_storage::save(*records);
 }
 
 auto device_registry::save() -> bool
 {
-    const std::lock_guard<std::mutex> lock(m_mutex);
+    /**
+     * @attention the list is copied under m_mutex, but written under m_write_mutex only, so that
+     * lookups never wait for the file. Copying inside m_write_mutex keeps the writes in the order
+     * of the copies, so the last write always holds the latest list.
+     */
+    const std::lock_guard<std::mutex> write_lock(m_write_mutex);
 
-    return save_locked();
+    std::optional<std::vector<stored_power_strip>> records;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        records = records_locked();
+    }
+
+    return records.has_value() && database_storage::save(*records);
 }
 
 auto device_registry::persist() -> persist_function
@@ -91,22 +113,49 @@ auto device_registry::find(const std::string &id) const -> std::shared_ptr<power
 
 auto device_registry::forget(const std::shared_ptr<sokketter::power_strip> &device) -> bool
 {
-    const std::lock_guard<std::mutex> lock(m_mutex);
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
 
-    m_strips.erase(std::remove_if(m_strips.begin(), m_strips.end(),
-                       [&device](const std::shared_ptr<power_strip_base> &strip) {
-                           return strip.get() == device.get();
-                       }),
-        m_strips.end());
+        m_strips.erase(std::remove_if(m_strips.begin(), m_strips.end(),
+                           [&device](const std::shared_ptr<power_strip_base> &strip) {
+                               return strip.get() == device.get();
+                           }),
+            m_strips.end());
+    }
 
-    return save_locked();
+    return save();
 }
 
 auto device_registry::integrate(strips found, const sokketter::device_filter &searched,
     const std::set<std::string> &answered_ids, bool needs_save) -> strips
 {
-    const std::lock_guard<std::mutex> lock(m_mutex);
+    strips result;
 
+    /**
+     * @attention declared before the lock, so that the dropped connections close after it is
+     * released.
+     */
+    connections released;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+
+        result = integrate_locked(std::move(found), searched, answered_ids, needs_save, released);
+    }
+
+    /**
+     * @attention saved after the list's mutex is released: see save().
+     */
+    if (needs_save)
+    {
+        save();
+    }
+
+    return result;
+}
+
+auto device_registry::integrate_locked(strips found, const sokketter::device_filter &searched,
+    const std::set<std::string> &answered_ids, bool &needs_save, connections &released) -> strips
+{
     for (auto &device : found)
     {
         needs_save |= add_locked(std::move(device));
@@ -120,18 +169,13 @@ auto device_registry::integrate(strips found, const sokketter::device_filter &se
             return a->info().settings.name < b->info().settings.name;
         });
 
-    if (needs_save)
-    {
-        save_locked();
-    }
-
     /**
      * @brief stored devices of the searched types that did not answer during this
      * enumeration run (e.g. unplugged or powered off manually) are detached so that they
      * stop reporting themselves as connected. Their identity and last known address are kept,
      * so the next run probes them there again and re-searches for them when they come back.
      */
-    detach_locked(searched, answered_ids);
+    detach_locked(searched, answered_ids, released);
 
     SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "Created devices: {}.", m_strips.size());
 
@@ -141,23 +185,29 @@ auto device_registry::integrate(strips found, const sokketter::device_filter &se
 auto device_registry::detach_missing(const sokketter::device_filter &searched,
     const std::set<std::string> &answered_ids) -> detach_result
 {
+    /**
+     * @attention declared before the lock, so that the dropped connections close after it is
+     * released.
+     */
+    connections released;
+
     const std::lock_guard<std::mutex> lock(m_mutex);
 
     detach_result result;
-    result.has_detached = detach_locked(searched, answered_ids);
+    result.has_detached = detach_locked(searched, answered_ids, released);
     result.devices = m_strips;
 
     return result;
 }
 
-auto device_registry::save_locked() -> bool
+auto device_registry::records_locked() const -> std::optional<std::vector<stored_power_strip>>
 {
     if (!m_is_open)
     {
         SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
             "The device database was never read, so it is not written either; changes of this "
             "session are not kept.");
-        return false;
+        return std::nullopt;
     }
 
     std::vector<stored_power_strip> records;
@@ -167,7 +217,7 @@ auto device_registry::save_locked() -> bool
         records.push_back(strip->record());
     }
 
-    return database_storage::save(records);
+    return records;
 }
 
 auto device_registry::add_locked(std::shared_ptr<power_strip_base> device) -> bool
@@ -192,8 +242,8 @@ auto device_registry::add_locked(std::shared_ptr<power_strip_base> device) -> bo
     return true;
 }
 
-auto device_registry::detach_locked(
-    const sokketter::device_filter &searched, const std::set<std::string> &answered_ids) -> bool
+auto device_registry::detach_locked(const sokketter::device_filter &searched,
+    const std::set<std::string> &answered_ids, connections &released) -> bool
 {
     bool has_detached = false;
 
@@ -226,7 +276,7 @@ auto device_registry::detach_locked(
                 "in the database and will be probed and searched for again.",
                 device->to_string());
 
-            device->detach();
+            released.push_back(device->detach());
             has_detached = true;
         }
     }

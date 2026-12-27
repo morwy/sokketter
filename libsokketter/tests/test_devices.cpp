@@ -304,7 +304,7 @@ TEST_F(device_test, a_detached_strip_does_not_talk_to_the_device)
     auto strip = create_usb(host);
     ASSERT_NE(strip, nullptr);
 
-    dynamic_cast<power_strip_base &>(*strip).detach();
+    (void)dynamic_cast<power_strip_base &>(*strip).detach();
 
     EXPECT_FALSE(strip->is_connected());
     EXPECT_NE(strip->power(0, true), sokketter::operation_result::OK);
@@ -332,7 +332,7 @@ TEST_F(device_test, a_strip_detached_during_a_transfer_finishes_it)
     /**
      * @brief a search marks the strip offline while the switch is still on the wire.
      */
-    dynamic_cast<power_strip_base &>(*strip).detach();
+    (void)dynamic_cast<power_strip_base &>(*strip).detach();
     host->hold_writes = false;
     writer.join();
 

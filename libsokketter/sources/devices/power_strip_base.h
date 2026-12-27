@@ -142,6 +142,8 @@ public:
      * @attention without a known current state the target is unknown, so the strip is then not
      * switched: switching to "on" as if the socket were off could leave a socket that is on as it
      * is, or power one that should stay off.
+     * @attention no other socket operation on this strip runs between the reading and the
+     * switching.
      */
     auto toggle(size_t socket) -> sokketter::operation_result override;
 
@@ -155,10 +157,13 @@ public:
 
     /**
      * @brief drops the connection, marking the strip as disconnected.
+     *
+     * @return the dropped connection: it closes when the last reference to it goes, which must
+     * happen outside any lock, so that readers of the strip never wait for the close.
      * @attention the identity and the last known address are kept, so that a later search probes
      * the strip there first and searches for it again.
      */
-    auto detach() -> void;
+    [[nodiscard]] auto detach() -> std::shared_ptr<kommpot::device_communication>;
 
 protected:
     /**
@@ -239,8 +244,8 @@ protected:
      * GUI and worker threads read it.
      * @attention guarded members: the communication (@ref m_communication), the state
      * (@ref m_state) and the socket settings (@ref m_sockets).
-     * @attention lock order: the device-specific communication mutexes are taken before this
-     * mutex, never the other way around.
+     * @attention lock order: m_operation_mutex, then the device-specific communication mutexes,
+     * then this mutex; never the other way around.
      */
     mutable std::mutex m_state_mutex;
 
@@ -251,6 +256,20 @@ protected:
     auto update_state(const std::function<void(strip_state &)> &update) -> void;
 
 private:
+    /**
+     * @brief serializes the socket operations of this strip, so that toggle() reads and switches
+     * without another operation in between.
+     * @attention lock order: taken before the communication mutexes and m_state_mutex.
+     */
+    std::mutex m_operation_mutex;
+
+    /**
+     * @brief checks a socket index against the model, and logs if it is out of range.
+     * @param socket the socket, counted from 0.
+     * @return true if the model has that socket.
+     */
+    [[nodiscard]] auto is_valid_socket(size_t socket) const -> bool;
+
     /**
      * @brief what is fixed about the strip.
      */

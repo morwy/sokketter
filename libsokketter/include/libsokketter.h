@@ -36,6 +36,8 @@ namespace sokketter {
      *
      * @return true in case of success, false in case of any failure.
      * @attention This function should be called after all other functions of the library.
+     * @attention initialize() and deinitialize() must not run while other threads call the
+     * library; every other function may be called from any thread.
      */
     auto EXPORTED deinitialize() -> bool;
 
@@ -591,6 +593,8 @@ namespace sokketter {
          * @return OK; INVALID_SOCKET for a socket the strip does not have; the reading's result
          * if the state could not be read: without it the strip is not switched, as the target
          * state would be unknown.
+         * @attention no other socket operation on this strip runs between the reading and the
+         * switching, so two toggles from different threads always switch the socket twice.
          */
         virtual auto toggle(size_t socket) -> operation_result = 0;
 
@@ -639,6 +643,8 @@ namespace sokketter {
      * @attention returns a private copy of the device pointers (as start_device_search's device
      * callback does), so the returned vector stays valid regardless of any enumeration that runs
      * concurrently or afterwards.
+     * @attention only one search runs at a time: this waits for a running search first. Called
+     * from a search callback, it returns the known strips without searching.
      */
     auto EXPORTED devices(const device_filter &filter = {})
         -> std::vector<std::shared_ptr<sokketter::power_strip>>;
@@ -708,7 +714,8 @@ namespace sokketter {
      * @param filter settings stating which devices to search for.
      * @param device_cb receives the list of known power strips.
      * @param status_cb receives the progress of the search.
-     * @attention non-blocking call.
+     * @attention non-blocking call. A request made while another search runs is run after it;
+     * of several such requests only the latest one runs.
      * @attention stored devices of the types the filter leaves out are detached (reported as
      * disconnected). A filter that includes no device type searches nothing, but still delivers
      * the stored devices once and reports enumeration_status::COMPLETED.

@@ -108,8 +108,10 @@ TEST(file_replace_test, a_target_held_open_keeps_its_content_or_gets_the_new_one
     reader.close();
 
 #ifdef _WIN32
-    /** @brief Windows refuses to rename over a file another handle keeps open without sharing
-     * deletion; the old content stays whole. */
+    /**
+     * @brief Windows refuses to rename over a file another handle keeps open without sharing
+     * deletion; the old content stays whole.
+     */
     EXPECT_FALSE(replaced);
     EXPECT_EQ(read_text(path), "old");
 #else

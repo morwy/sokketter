@@ -546,6 +546,23 @@ auto fakes::search::find(const std::vector<kommpot::device_identification> &iden
 {
     ++find_calls;
 
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        if (m_hold_blocking && !m_stopping)
+        {
+            ++blocking_waiting;
+            m_cv.notify_all();
+            m_cv.wait(lock, [this]() { return !m_hold_blocking || m_stopping; });
+            --blocking_waiting;
+        }
+    }
+
+    return find_matching(identifications);
+}
+
+auto fakes::search::find_matching(
+    const std::vector<kommpot::device_identification> &identifications) -> communications
+{
     communications found;
     for (const auto &identification : identifications)
     {
@@ -602,7 +619,8 @@ auto fakes::search::find_async(const std::vector<kommpot::device_identification>
             status_cb(kommpot::enumeration_status::ENUMERATING_HTTP_DEVICES);
         }
 
-        auto found = find(identifications);
+        ++find_calls;
+        auto found = find_matching(identifications);
         if (device_cb)
         {
             device_cb(found);
@@ -613,6 +631,15 @@ auto fakes::search::find_async(const std::vector<kommpot::device_identification>
             status_cb(kommpot::enumeration_status::COMPLETED);
         }
     });
+}
+
+auto fakes::search::hold_blocking(bool hold) -> void
+{
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_hold_blocking = hold;
+    }
+    m_cv.notify_all();
 }
 
 auto fakes::search::hold_async(bool hold) -> void

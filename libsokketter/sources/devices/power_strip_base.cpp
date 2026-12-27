@@ -4,6 +4,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace {
     /**
@@ -44,9 +45,15 @@ bool power_strip_base::initialize(std::shared_ptr<kommpot::device_communication>
         return false;
     }
 
-    const std::lock_guard<std::mutex> state_lock(m_state_mutex);
-
-    m_communication = communication;
+    /**
+     * @attention a replaced connection is dropped only after the lock is released, so that its
+     * close never runs under m_state_mutex.
+     */
+    std::shared_ptr<kommpot::device_communication> replaced = nullptr;
+    {
+        const std::lock_guard<std::mutex> state_lock(m_state_mutex);
+        replaced = std::exchange(m_communication, std::move(communication));
+    }
 
     return true;
 }
@@ -239,19 +246,30 @@ auto power_strip_base::verify_login() -> sokketter::operation_result
 
 auto power_strip_base::power(size_t socket, bool on) -> sokketter::operation_result
 {
-    if (socket >= m_model.socket_count)
+    if (!is_valid_socket(socket))
     {
-        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "{}: socket {} is out of range 0-{}!",
-            this->to_string(), socket, m_model.socket_count - 1);
         return sokketter::operation_result::INVALID_SOCKET;
     }
+
+    const std::lock_guard<std::mutex> operation_lock(m_operation_mutex);
 
     return write_power(socket, on);
 }
 
 auto power_strip_base::toggle(size_t socket) -> sokketter::operation_result
 {
-    const auto reading = power_state(socket);
+    if (!is_valid_socket(socket))
+    {
+        return sokketter::operation_result::INVALID_SOCKET;
+    }
+
+    /**
+     * @attention the reading and the switching happen under one lock, so that no other operation
+     * on this strip can switch the socket in between and make the target state wrong.
+     */
+    const std::lock_guard<std::mutex> operation_lock(m_operation_mutex);
+
+    const auto reading = read_power(socket);
     if (reading.result != sokketter::operation_result::OK)
     {
         SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
@@ -270,14 +288,26 @@ auto power_strip_base::toggle(size_t socket) -> sokketter::operation_result
 
 auto power_strip_base::power_state(size_t socket) -> sokketter::socket_reading
 {
-    if (socket >= m_model.socket_count)
+    if (!is_valid_socket(socket))
     {
-        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "{}: socket {} is out of range 0-{}!",
-            this->to_string(), socket, m_model.socket_count - 1);
         return {sokketter::operation_result::INVALID_SOCKET, std::nullopt};
     }
 
+    const std::lock_guard<std::mutex> operation_lock(m_operation_mutex);
+
     return read_power(socket);
+}
+
+auto power_strip_base::is_valid_socket(size_t socket) const -> bool
+{
+    if (socket < m_model.socket_count)
+    {
+        return true;
+    }
+
+    SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "{}: socket {} is out of range 0-{}!", this->to_string(),
+        socket, m_model.socket_count - 1);
+    return false;
 }
 
 auto power_strip_base::communication() const -> std::shared_ptr<kommpot::device_communication>
@@ -294,10 +324,8 @@ auto power_strip_base::password() const -> std::string
     return m_state.password;
 }
 
-auto power_strip_base::detach() -> void
+auto power_strip_base::detach() -> std::shared_ptr<kommpot::device_communication>
 {
-    const std::lock_guard<std::mutex> state_lock(m_state_mutex);
-
     /**
      * @brief drops the communication so that the device reports itself as disconnected until the
      * next enumeration reattaches it. The identity and the last known address are kept, so that
@@ -306,11 +334,13 @@ auto power_strip_base::detach() -> void
      * @attention RAII: this is a deliberate drop, not a forgotten close(). Dropping the last
      * shared_ptr reference runs kommpot's device_communication destructor, which (for every
      * concrete subclass - ethernet, http, libusb and libftdi) calls close() before releasing the
-     * session, so no socket/TLS handle leaks. The session must NOT be closed explicitly here:
-     * the destructor does it, and doing it under m_state_mutex would hold that lock across
-     * blocking I/O.
+     * session, so no socket/TLS handle leaks. The reference is moved out under the lock and
+     * handed to the caller, so that the close never runs under m_state_mutex, nor under a lock
+     * of the caller.
      */
-    m_communication = nullptr;
+    const std::lock_guard<std::mutex> state_lock(m_state_mutex);
+
+    return std::exchange(m_communication, nullptr);
 }
 
 auto power_strip_base::update_state(const std::function<void(strip_state &)> &update) -> void

@@ -9,14 +9,15 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
 /**
  * @brief keeps the list of known strips consistent with devices.json.
- * @attention every function may be called from any thread. No device I/O is done and no callback
- * is called while the list's mutex is held; it is held while the file is written.
+ * @attention every function may be called from any thread. No device I/O is done, no callback is
+ * called, no connection is closed and no file is written while the list's mutex is held.
  */
 class device_registry
 {
@@ -119,7 +120,19 @@ public:
 
 private:
     /**
-     * @brief guards the list and the open state; held while the file is written.
+     * @brief connections dropped under m_mutex, to be closed after it is released.
+     */
+    using connections = std::vector<std::shared_ptr<kommpot::device_communication>>;
+
+    /**
+     * @brief serializes the writes of devices.json, so that they happen in the order the list was
+     * copied.
+     * @attention lock order: taken before m_mutex.
+     */
+    std::mutex m_write_mutex;
+
+    /**
+     * @brief guards the list and the open state; never held while the file is written.
      */
     mutable std::mutex m_mutex;
 
@@ -134,11 +147,28 @@ private:
     bool m_is_open = false;
 
     /**
-     * @brief writes devices.json.
-     * @return true if the file now holds the list; false, writing nothing, while closed.
+     * @brief copies the list as devices.json stores it.
+     * @return the entries, or nullopt while closed: a list that was never read must not replace
+     * the file.
      * @attention the caller holds m_mutex.
      */
-    auto save_locked() -> bool;
+    [[nodiscard]] auto records_locked() const -> std::optional<std::vector<stored_power_strip>>;
+
+    /**
+     * @brief adds the new strips, sorts the list by name, and detaches the searched strips that
+     * did not answer.
+     * @param found strips created by the search; one whose identity is already known is
+     * dropped.
+     * @param searched the buses the search covered.
+     * @param answered_ids the identities of the known strips that answered during the search.
+     * @param needs_save set to true if a strip was added.
+     * @param released receives the connections of the detached strips.
+     * @return the whole list.
+     * @attention the caller holds m_mutex.
+     */
+    auto integrate_locked(strips found, const sokketter::device_filter &searched,
+        const std::set<std::string> &answered_ids, bool &needs_save, connections &released)
+        -> strips;
 
     /**
      * @brief adds a strip unless one with the same identity is already known.
@@ -160,11 +190,13 @@ private:
      *
      * @param searched the buses the search covered.
      * @param answered_ids the identities of the strips that answered during the search.
+     * @param released receives the connections of the detached strips, to be closed after
+     * m_mutex is released.
      * @return true if a strip was detached.
      * @attention the caller holds m_mutex.
      */
     auto detach_locked(const sokketter::device_filter &searched,
-        const std::set<std::string> &answered_ids) -> bool;
+        const std::set<std::string> &answered_ids, connections &released) -> bool;
 };
 
 #endif // DEVICE_REGISTRY_H
