@@ -15,7 +15,15 @@
 #include <mutex>
 #include <string>
 
+/**
+ * @brief helpers shared by the library tests.
+ */
 namespace test_support {
+    /**
+     * @brief sets an environment variable.
+     * @param name the variable.
+     * @param value its new value.
+     */
     inline auto set_env(const char *name, const std::string &value) -> void
     {
 #ifdef _WIN32
@@ -25,6 +33,10 @@ namespace test_support {
 #endif
     }
 
+    /**
+     * @brief removes an environment variable.
+     * @param name the variable.
+     */
     inline auto unset_env(const char *name) -> void
     {
 #ifdef _WIN32
@@ -40,6 +52,9 @@ namespace test_support {
     class storage_folder
     {
     public:
+        /**
+         * @brief creates a new, empty folder and points LIBSOKKETTER_TEST_STORAGE_PATH at it.
+         */
         storage_folder()
         {
             static std::atomic_int counter = 0;
@@ -52,6 +67,9 @@ namespace test_support {
             set_env("LIBSOKKETTER_TEST_STORAGE_PATH", m_path.string());
         }
 
+        /**
+         * @brief removes the variable and the folder with everything in it.
+         */
         ~storage_folder()
         {
             unset_env("LIBSOKKETTER_TEST_STORAGE_PATH");
@@ -59,19 +77,38 @@ namespace test_support {
             std::filesystem::remove_all(m_path, error);
         }
 
+        /**
+         * @brief not copyable: the folder is removed once.
+         */
         storage_folder(const storage_folder &) = delete;
+
+        /**
+         * @brief not copyable: the folder is removed once.
+         */
         auto operator=(const storage_folder &) -> storage_folder & = delete;
 
+        /**
+         * @brief the folder.
+         * @return the folder's path.
+         */
         [[nodiscard]] auto path() const -> const std::filesystem::path &
         {
             return m_path;
         }
 
+        /**
+         * @brief the device list in the folder.
+         * @return the path of devices.json.
+         */
         [[nodiscard]] auto database_path() const -> std::filesystem::path
         {
             return m_path / "devices.json";
         }
 
+        /**
+         * @brief reads devices.json.
+         * @return its content, or null JSON if the file does not exist.
+         */
         [[nodiscard]] auto read_database() const -> nlohmann::json
         {
             std::ifstream file(database_path());
@@ -84,6 +121,10 @@ namespace test_support {
             return j;
         }
 
+        /**
+         * @brief replaces devices.json.
+         * @param content the new content, which need not be valid JSON.
+         */
         auto write_database(const std::string &content) const -> void
         {
             std::ofstream file(database_path(), std::ios::trunc);
@@ -91,6 +132,9 @@ namespace test_support {
         }
 
     private:
+        /**
+         * @brief the folder.
+         */
         std::filesystem::path m_path;
     };
 
@@ -100,6 +144,9 @@ namespace test_support {
     class signal
     {
     public:
+        /**
+         * @brief raises the flag and wakes every waiter.
+         */
         auto raise() -> void
         {
             {
@@ -109,12 +156,21 @@ namespace test_support {
             m_cv.notify_all();
         }
 
+        /**
+         * @brief waits until the flag is raised.
+         * @param timeout how long to wait at most.
+         * @return true if the flag was raised in time.
+         */
         auto wait(std::chrono::milliseconds timeout = std::chrono::seconds(10)) -> bool
         {
             std::unique_lock<std::mutex> lock(m_mutex);
             return m_cv.wait_for(lock, timeout, [this]() { return m_raised; });
         }
 
+        /**
+         * @brief tells whether the flag is raised, without waiting.
+         * @return true if the flag is raised.
+         */
         auto is_raised() -> bool
         {
             const std::lock_guard<std::mutex> lock(m_mutex);
@@ -122,8 +178,19 @@ namespace test_support {
         }
 
     private:
+        /**
+         * @brief guards the flag.
+         */
         std::mutex m_mutex;
+
+        /**
+         * @brief wakes the waiters.
+         */
         std::condition_variable m_cv;
+
+        /**
+         * @brief true once raised.
+         */
         bool m_raised = false;
     };
 } // namespace test_support

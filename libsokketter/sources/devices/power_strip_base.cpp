@@ -7,7 +7,11 @@
 
 namespace {
     /**
-     * @brief true if no login is needed, or a password is stored.
+     * @brief tells whether a strip can be used without asking for a password.
+     * @param authentication whether the strip needs a login.
+     * @param password the stored password.
+     * @return true if no login is needed, or a password is stored; false while the
+     * authentication type is UNKNOWN.
      */
     auto has_valid_credentials(sokketter::power_strip_authentication_type authentication,
         const std::string &password) -> bool

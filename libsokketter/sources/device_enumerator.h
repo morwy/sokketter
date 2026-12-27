@@ -27,6 +27,9 @@ class device_enumerator
 {
 public:
     /**
+     * @brief creates an enumerator; no search runs until run() or start() is called.
+     * @param search finds the devices; must outlive the enumerator.
+     * @param registry receives the found strips; must outlive the enumerator.
      * @param completion_timeout upper bound on the time the search thread waits for the
      * asynchronous kommpot search of a run to report completion. Acts only as a last-resort
      * safety net, so that an enumeration that never reports completion cannot wedge all later
@@ -34,9 +37,20 @@ public:
      */
     device_enumerator(device_search &search, device_registry &registry,
         std::chrono::milliseconds completion_timeout = std::chrono::minutes(5));
+
+    /**
+     * @brief stops the enumerator: see stop().
+     */
     ~device_enumerator();
 
+    /**
+     * @brief not copyable: the enumerator owns its search thread.
+     */
     device_enumerator(const device_enumerator &) = delete;
+
+    /**
+     * @brief not copyable: the enumerator owns its search thread.
+     */
     auto operator=(const device_enumerator &) -> device_enumerator & = delete;
 
     /**
@@ -45,6 +59,7 @@ public:
      * on the caller's thread. The database mutex is never held across blocking network or device
      * I/O; the probe and the device creation/reattachment run against snapshots and the database
      * mutations take the mutex only briefly.
+     * @param filter the buses to search; stored strips of the other buses are detached.
      * @return the whole database sorted by name, as a copy of the device pointers that stays
      * valid independently of any concurrent enumeration.
      */
@@ -54,6 +69,9 @@ public:
     /**
      * @brief searches on the search thread; the latest request waiting behind a running search
      * wins.
+     * @param filter the buses to search; stored strips of the other buses are detached.
+     * @param device_cb receives the whole list of known strips each time it changed.
+     * @param status_cb receives the progress of the search, ending with COMPLETED.
      */
     auto start(const sokketter::device_filter &filter, sokketter::device_callback device_cb,
         sokketter::status_callback status_cb) -> void;
@@ -65,8 +83,19 @@ public:
     auto stop() -> void;
 
 private:
+    /**
+     * @brief finds the devices.
+     */
     device_search &m_search;
+
+    /**
+     * @brief receives the found strips.
+     */
     device_registry &m_registry;
+
+    /**
+     * @brief upper bound on waiting for an asynchronous search to report completion.
+     */
     const std::chrono::milliseconds m_completion_timeout;
 
     /**
@@ -76,10 +105,26 @@ private:
      */
     struct enumeration_request
     {
+        /**
+         * @brief the buses to search.
+         */
         sokketter::device_filter filter;
+
+        /**
+         * @brief receives the whole list of known strips each time it changed.
+         */
         sokketter::device_callback device_cb;
+
+        /**
+         * @brief receives the progress of the search.
+         */
         sokketter::status_callback status_cb;
     };
+
+    /**
+     * @brief guards m_search_thread while it is started or joined.
+     */
+    std::mutex m_search_thread_mutex;
 
     /**
      * @brief worker thread running the blocking device enumeration (last known address probe and
@@ -91,8 +136,12 @@ private:
      * m_search_running accurately means that an enumeration is running from start to finish, and
      * is cleared only when the search thread has finished its last enumeration.
      */
-    std::mutex m_search_thread_mutex;
     std::thread m_search_thread;
+
+    /**
+     * @brief true from the start of an enumeration on the search thread until the search thread
+     * has finished its last enumeration.
+     */
     std::atomic_bool m_search_running = false;
 
     /**
@@ -104,8 +153,22 @@ private:
      * mutex, so that a request arriving right at the end of an enumeration cannot be lost.
      */
     bool m_has_pending_request = false;
+
+    /**
+     * @brief the request waiting behind the running enumeration; valid while
+     * m_has_pending_request is set.
+     */
     std::shared_ptr<const enumeration_request> m_pending_request;
+
+    /**
+     * @brief guards the pending request and the end of an enumeration.
+     */
     std::mutex m_enumeration_pending_mutex;
+
+    /**
+     * @brief guards the generations and the wait on m_enumeration_completion_cv.
+     */
+    std::mutex m_enumeration_completion_mutex;
 
     /**
      * @brief completion signal of the asynchronous kommpot search of the current enumeration run.
@@ -120,9 +183,16 @@ private:
      * run believe its own enumeration finished when that later run's kommpot search was rejected
      * by kommpot's overlapping-enumeration guard and never reports completion of its own.
      */
-    std::mutex m_enumeration_completion_mutex;
     std::condition_variable m_enumeration_completion_cv;
+
+    /**
+     * @brief the generation the current run claimed.
+     */
     uint64_t m_enumeration_generation = 0;
+
+    /**
+     * @brief the generation of the latest run whose search reported COMPLETED.
+     */
     uint64_t m_completed_generation = 0;
 
     /**

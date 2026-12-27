@@ -16,6 +16,9 @@
 #endif
 
 namespace {
+    /**
+     * @brief the name the library's loggers and syslog entries carry.
+     */
     constexpr auto LOGGER_NAME = "sokketter";
 
     /**
@@ -23,11 +26,26 @@ namespace {
      */
     struct logger_holder
     {
+        /**
+         * @brief guards current.
+         */
         std::mutex mutex;
+
+        /**
+         * @brief the session's logger, or nullptr while no session runs.
+         */
         std::shared_ptr<spdlog::logger> current = nullptr;
+
+        /**
+         * @brief a logger that discards everything.
+         */
         std::shared_ptr<spdlog::logger> silent = nullptr;
     };
 
+    /**
+     * @brief the one logger holder of the process.
+     * @return the holder.
+     */
     auto holder() -> logger_holder &
     {
         /**
@@ -45,6 +63,10 @@ namespace {
         return *instance;
     }
 
+    /**
+     * @brief replaces the session's logger, then flushes the previous one.
+     * @param logger the new logger, or nullptr to log nothing.
+     */
     auto set_current_logger(std::shared_ptr<spdlog::logger> logger) -> void
     {
         std::shared_ptr<spdlog::logger> previous = nullptr;
@@ -60,6 +82,12 @@ namespace {
         }
     }
 
+    /**
+     * @brief where the messages go.
+     * @param settings the logging settings.
+     * @return only the callback if one is set; otherwise the console, plus the debugger output
+     * on Windows and syslog on Linux and macOS.
+     */
     auto create_sinks(const sokketter::settings_structure &settings)
         -> std::vector<spdlog::sink_ptr>
     {
@@ -106,6 +134,10 @@ namespace {
         kommpot::set_settings(settings);
     }
 
+    /**
+     * @brief passes kommpot's messages to the library's logger.
+     * @param level the lowest level kommpot reports.
+     */
     auto forward_kommpot(const sokketter::logging_level &level) -> void
     {
         kommpot::settings_structure settings;

@@ -26,16 +26,28 @@ struct power_strip_model
      */
     std::string display_name;
 
+    /**
+     * @brief how the model is reached.
+     */
     sokketter::device_bus bus = sokketter::device_bus::USB;
+
+    /**
+     * @brief whether the model needs a login.
+     */
     sokketter::power_strip_authentication_type authentication =
         sokketter::power_strip_authentication_type::NONE;
+
+    /**
+     * @brief the number of sockets; never changes for a model.
+     */
     size_t socket_count = 0;
 };
 
 /**
  * @brief saves the device database; a required argument of every strip, so that it cannot be
  * forgotten.
- * @return false if nothing was written.
+ *
+ * Returns true if the database was written, false if nothing was written.
  */
 using persist_function = std::function<bool()>;
 
@@ -44,17 +56,37 @@ using persist_function = std::function<bool()>;
  */
 struct stored_power_strip
 {
+    /**
+     * @brief the model's name in devices.json; see power_strip_model::storage_key.
+     */
     std::string storage_key;
+
+    /**
+     * @brief the identity: serial number of a USB strip, MAC address of a LAN strip.
+     */
     std::string id;
+
+    /**
+     * @brief the last known address.
+     */
     std::string address;
 
     /**
-     * @brief UNKNOWN in files written before the field existed: the model's default applies.
+     * @brief whether the strip needs a login.
+     *
+     * UNKNOWN in files written before the field existed: the model's default applies.
      */
     sokketter::power_strip_authentication_type authentication =
         sokketter::power_strip_authentication_type::UNKNOWN;
 
+    /**
+     * @brief the stored password; empty if none.
+     */
     std::string password;
+
+    /**
+     * @brief the names and socket settings.
+     */
     sokketter::power_strip_settings settings;
 };
 

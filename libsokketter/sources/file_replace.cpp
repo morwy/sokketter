@@ -16,12 +16,24 @@
 
 namespace {
     /**
-     * @brief how often, and how far apart, a rename is retried on Windows while another process
-     * (an antivirus scanner, a second instance reading the file) holds the target open.
+     * @brief how often a rename is tried on Windows while another process (an antivirus scanner,
+     * a second instance reading the file) holds the target open.
      */
     constexpr int RENAME_ATTEMPTS = 20;
+
+    /**
+     * @brief how long to wait between two rename attempts on Windows.
+     */
     constexpr std::chrono::milliseconds RENAME_RETRY_DELAY{50};
 
+    /**
+     * @brief the temporary file a replacement is written to first.
+     *
+     * The name holds the process and thread, so that two writers never share one.
+     *
+     * @param destination the file to replace.
+     * @return a path in the same folder, so that the rename never crosses file systems.
+     */
     auto temporary_path_for(const std::filesystem::path &destination) -> std::filesystem::path
     {
         return destination.parent_path() /
@@ -38,6 +50,8 @@ namespace {
 
     /**
      * @brief the file a symbolic link points to, so that the link itself stays in place.
+     * @param path the file to replace.
+     * @return the link's target, or path itself if it is no link or the link cannot be read.
      */
     auto resolve_link(const std::filesystem::path &path) -> std::filesystem::path
     {
@@ -59,6 +73,8 @@ namespace {
     /**
      * @brief true if the file exists and belongs to another user, e.g. a file of the normal user
      * while running with sudo: replacing it would take it away from its owner.
+     * @param path the file to check.
+     * @return true if it belongs to another user; always false on Windows.
      */
     auto belongs_to_another_user(const std::filesystem::path &path) -> bool
     {
@@ -78,6 +94,9 @@ namespace {
 
     /**
      * @brief writes the whole content and checks that it reached the file.
+     * @param path the file to write; it is created or truncated.
+     * @param content the content.
+     * @return true if the whole content was written.
      */
     auto write_file(const std::filesystem::path &path, const std::string &content) -> bool
     {
@@ -102,6 +121,15 @@ namespace {
         return true;
     }
 
+    /**
+     * @brief renames a file over another one.
+     *
+     * On Windows a target that another program holds open is retried for a while.
+     *
+     * @param source the file to rename.
+     * @param target the file to replace.
+     * @return no error if the target now is the source.
+     */
     auto rename_over(const std::filesystem::path &source, const std::filesystem::path &target)
         -> std::error_code
     {

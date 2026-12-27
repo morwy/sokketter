@@ -21,10 +21,19 @@
 class device_registry
 {
 public:
+    /**
+     * @brief a list of strips, as the registry hands it out: a copy of the pointers.
+     */
     using strips = std::vector<std::shared_ptr<power_strip_base>>;
 
+    /**
+     * @brief the outcome of detach_missing().
+     */
     struct detach_result
     {
+        /**
+         * @brief true if at least one strip was detached.
+         */
         bool has_detached = false;
 
         /**
@@ -35,38 +44,65 @@ public:
 
     /**
      * @brief loads devices.json.
-     * @return false if the file exists but cannot be opened: the registry then stays closed.
+     * @return true if the file was read, or does not exist yet; false if the file exists but cannot
+     * be opened: the registry then stays closed.
      */
     auto open() -> bool;
 
     /**
      * @brief saves, then forgets all strips.
+     *
+     * The registry is closed afterwards: it saves nothing until it is opened again.
+     *
+     * @return true if the strips were saved.
      */
     auto close() -> bool;
 
     /**
      * @brief writes devices.json.
-     * @return false, writing nothing, while closed: a list that was never read must not replace
-     * the file.
+     * @return true if the file now holds the list; false, writing nothing, while closed: a list
+     * that was never read must not replace the file.
      */
     auto save() -> bool;
 
     /**
      * @brief what every strip of this registry calls to save.
+     * @return a function that saves this registry.
+     * @attention the function refers to this registry, which must outlive every strip holding
+     * it.
      */
     [[nodiscard]] auto persist() -> persist_function;
 
+    /**
+     * @brief copies the list.
+     * @return the known strips, in the registry's order; the copy stays valid whatever happens to
+     * the registry afterwards.
+     */
     [[nodiscard]] auto snapshot() const -> strips;
+
+    /**
+     * @brief finds a strip by its identity.
+     * @param id the serial number of a USB strip, or the MAC address of a LAN strip.
+     * @return the strip, or nullptr if no known strip has that identity.
+     */
     [[nodiscard]] auto find(const std::string &id) const -> std::shared_ptr<power_strip_base>;
 
     /**
      * @brief removes a strip and saves.
+     * @param device the strip to remove; a strip the registry does not hold changes nothing.
+     * @return true if the list was saved; the strip is removed either way.
      */
     auto forget(const std::shared_ptr<sokketter::power_strip> &device) -> bool;
 
     /**
      * @brief adds the new strips, sorts the list by name, saves if needed, and detaches the
      * searched strips that did not answer.
+     * @param found strips created by the search; one whose identity is already known is
+     * dropped.
+     * @param searched the buses the search covered.
+     * @param answered_ids the identities of the known strips that answered during the search.
+     * @param needs_save true if a known strip changed during the search, e.g. adopted a new
+     * address, so that the list must be saved even if nothing was added.
      * @return the whole list.
      */
     auto integrate(strips found, const sokketter::device_filter &searched,
@@ -74,12 +110,22 @@ public:
 
     /**
      * @brief detaches the strips of the searched types that did not answer.
+     * @param searched the buses the search covered; strips on other buses are left alone.
+     * @param answered_ids the identities of the strips that answered during the search.
+     * @return whether a strip was detached, and the whole list, copied under the same lock.
      */
     auto detach_missing(const sokketter::device_filter &searched,
         const std::set<std::string> &answered_ids) -> detach_result;
 
 private:
+    /**
+     * @brief guards the list and the open state; held while the file is written.
+     */
     mutable std::mutex m_mutex;
+
+    /**
+     * @brief the known strips, sorted by name after every search.
+     */
     strips m_strips;
 
     /**
@@ -87,8 +133,36 @@ private:
      */
     bool m_is_open = false;
 
+    /**
+     * @brief writes devices.json.
+     * @return true if the file now holds the list; false, writing nothing, while closed.
+     * @attention the caller holds m_mutex.
+     */
     auto save_locked() -> bool;
+
+    /**
+     * @brief adds a strip unless one with the same identity is already known.
+     *
+     * The identity is checked against the live list rather than against the snapshot a search
+     * worked with, so that a strip added in the meantime by another search is not duplicated.
+     *
+     * @param device the strip to add.
+     * @return true if the strip was added.
+     * @attention the caller holds m_mutex.
+     */
     auto add_locked(std::shared_ptr<power_strip_base> device) -> bool;
+
+    /**
+     * @brief detaches the strips of the searched types that did not answer.
+     *
+     * Their identity and last known address are kept, so that the next search probes them there
+     * again.
+     *
+     * @param searched the buses the search covered.
+     * @param answered_ids the identities of the strips that answered during the search.
+     * @return true if a strip was detached.
+     * @attention the caller holds m_mutex.
+     */
     auto detach_locked(const sokketter::device_filter &searched,
         const std::set<std::string> &answered_ids) -> bool;
 };

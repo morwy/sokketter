@@ -7,8 +7,18 @@
 #include <type_traits>
 
 namespace {
+    /**
+     * @brief the USB vendor id every supported USB model reports.
+     */
     constexpr uint16_t USB_VENDOR_ID = 0x04b4;
 
+    /**
+     * @brief creates a detached strip of a class; the create function of a table row.
+     * @tparam strip the strip's class.
+     * @param model the row the strip belongs to.
+     * @param persist saves the device database the strip belongs to.
+     * @return the new strip.
+     */
     template<typename strip>
     auto create_strip(const power_strip_model &model, persist_function persist)
         -> std::shared_ptr<power_strip_base>
@@ -16,6 +26,11 @@ namespace {
         return std::make_shared<strip>(model, std::move(persist));
     }
 
+    /**
+     * @brief what to search for to find a USB model.
+     * @param product_id the model's USB product id.
+     * @return the identification, with the common vendor id.
+     */
     auto usb_identification(uint16_t product_id) -> kommpot::usb_device_identification
     {
         kommpot::usb_device_identification identification;
@@ -24,6 +39,10 @@ namespace {
         return identification;
     }
 
+    /**
+     * @brief what to search for to find a LAN strip.
+     * @return any host answering on port 80 whose MAC address belongs to Energenie.
+     */
     auto lan_identification() -> kommpot::http_device_identification
     {
         kommpot::http_device_identification identification;
@@ -33,6 +52,14 @@ namespace {
         return identification;
     }
 
+    /**
+     * @brief makes the table row of a USB model; they all speak the same protocol.
+     * @param storage_key the model's name in devices.json; must never change once released.
+     * @param display_name the model's name shown to users.
+     * @param socket_count the number of sockets.
+     * @param product_id the model's USB product id.
+     * @return the table row.
+     */
     auto usb_model(const char *storage_key, const char *display_name, size_t socket_count,
         uint16_t product_id) -> supported_model
     {
@@ -42,6 +69,12 @@ namespace {
             usb_identification(product_id), &create_strip<energenie_usb_strip>};
     }
 
+    /**
+     * @brief attaches a new strip to the connection it was found at.
+     * @param strip the new strip.
+     * @param communication the connection a search found.
+     * @return the strip, or nullptr if it did not answer.
+     */
     auto initialized(std::shared_ptr<power_strip_base> strip,
         const std::shared_ptr<kommpot::device_communication> &communication)
         -> std::shared_ptr<power_strip_base>

@@ -14,11 +14,31 @@
 #include <third-party/kommpot/libkommpot/include/libkommpot.h>
 
 namespace {
+    /**
+     * @brief the host of GitHub's API.
+     */
     constexpr auto RELEASE_API_HOST = "api.github.com";
+
+    /**
+     * @brief the API path of the latest release.
+     */
     constexpr auto RELEASE_API_PATH = "/repos/morwy/sokketter/releases/latest";
+
+    /**
+     * @brief maximum time in milliseconds allowed for the request.
+     */
     constexpr uint32_t UPDATE_CHECK_TIMEOUT_MSECS = 10000;
+
+    /**
+     * @brief size of the buffer used for draining the response.
+     */
     constexpr size_t RESPONSE_CHUNK_SIZE_BYTES = 4096;
 
+    /**
+     * @brief strips a version down to digits and dots.
+     * @param version e.g. "v1.2.3-beta".
+     * @return e.g. "1.2.3", or "0.0.0.0" if nothing is left.
+     */
     auto normalize_version_string(std::string version) -> std::string
     {
         while (!version.empty() && (version.front() == 'v' || version.front() == 'V'))
@@ -39,6 +59,11 @@ namespace {
         return normalized.empty() ? "0.0.0.0" : normalized;
     }
 
+    /**
+     * @brief splits a version into its numbers.
+     * @param version e.g. "v1.2.3".
+     * @return at least four numbers; missing or unreadable parts are 0.
+     */
     auto parse_version_parts(const std::string &version) -> std::vector<uint32_t>
     {
         std::vector<uint32_t> parts;
@@ -70,6 +95,10 @@ namespace {
         return parts;
     }
 
+    /**
+     * @brief the current time, as the cache stores it.
+     * @return the local time, in format YYYY-MM-DD HH:MM:SS.
+     */
     auto current_timestamp() -> std::string
     {
         const auto now = std::chrono::system_clock::now();
@@ -172,7 +201,9 @@ auto fetch_latest_release() -> std::string
 
 namespace {
     /**
-     * @brief the release tag in GitHub's answer, or an empty text if there is none.
+     * @brief finds the release tag in GitHub's answer.
+     * @param response GitHub's answer.
+     * @return the tag, e.g. "v1.2.3", or an empty text if there is none.
      */
     auto latest_version_from(const std::string &response) -> std::string
     {

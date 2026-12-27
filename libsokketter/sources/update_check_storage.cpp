@@ -13,6 +13,11 @@
 #include <sstream>
 
 namespace {
+    /**
+     * @brief converts a time stored by older versions to the current form.
+     * @param epoch_seconds seconds since 1970.
+     * @return the time in local time, in format YYYY-MM-DD HH:MM:SS.
+     */
     auto epoch_seconds_to_timestamp_string(const int64_t epoch_seconds) -> std::string
     {
         const auto time_point =
@@ -31,6 +36,15 @@ namespace {
         return stream.str();
     }
 
+    /**
+     * @brief reads the cache, also in the forms older versions wrote.
+     *
+     * The time may be "checked_at", or "timestamp" as text or as seconds since 1970. Without
+     * "latest_version", the new version stands in for it.
+     *
+     * @param j the cache's JSON object.
+     * @return the cached result; missing fields are empty.
+     */
     auto parse_update_check_status(const nlohmann::json &j) -> update_check_storage::cached_status
     {
         update_check_storage::cached_status r;

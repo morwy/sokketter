@@ -18,9 +18,19 @@ namespace {
     class update_checker_test : public ::testing::Test
     {
     protected:
+        /**
+         * @brief the test's own storage folder.
+         */
         test_support::storage_folder storage;
+
+        /**
+         * @brief the value LIBSOKKETTER_TEST_SKIP_UPDATE_CHECK had before the test, if any.
+         */
         std::optional<std::string> m_skip_value;
 
+        /**
+         * @brief lets checks run and points the cache into the storage folder.
+         */
         auto SetUp() -> void override
         {
             if (const char *value = std::getenv("LIBSOKKETTER_TEST_SKIP_UPDATE_CHECK"))
@@ -32,6 +42,9 @@ namespace {
                 (storage.path() / "update-check.json").string());
         }
 
+        /**
+         * @brief restores the environment variables.
+         */
         auto TearDown() -> void override
         {
             test_support::unset_env("LIBSOKKETTER_TEST_UPDATE_CHECK_PATH");
@@ -42,6 +55,11 @@ namespace {
             }
         }
 
+        /**
+         * @brief a fake GitHub answer.
+         * @param tag the release tag to answer with, e.g. "v1.2.3".
+         * @return a fetch function that answers with that tag.
+         */
         static auto answer_with(const std::string &tag) -> update_checker::fetch_function
         {
             return [tag]() { return R"({"tag_name": ")" + tag + R"("})"; };
@@ -136,20 +154,26 @@ TEST_F(update_checker_test, old_cache_formats_load)
         file << content;
     };
 
-    /** @brief a text timestamp, and no latest version, which then follows the new version. */
+    /**
+     * @brief a text timestamp, and no latest version, which then follows the new version.
+     */
     write_cache(R"({"timestamp": "2025-05-05 10:00:00", "new_version": "v9.0.0"})");
     auto cached = update_check_storage::load();
     EXPECT_EQ(cached.status.checked_at, "2025-05-05 10:00:00");
     EXPECT_EQ(cached.status.new_version, "v9.0.0");
     EXPECT_EQ(cached.latest_version, "v9.0.0");
 
-    /** @brief seconds since 1970, shown in local time. */
+    /**
+     * @brief seconds since 1970, shown in local time.
+     */
     write_cache(R"({"timestamp": 1700000000})");
     cached = update_check_storage::load();
     EXPECT_FALSE(cached.status.checked_at.empty());
     EXPECT_EQ(cached.status.new_version, "");
 
-    /** @brief something that is not JSON starts empty. */
+    /**
+     * @brief something that is not JSON starts empty.
+     */
     write_cache("not json");
     cached = update_check_storage::load();
     EXPECT_EQ(cached.status.checked_at, "");

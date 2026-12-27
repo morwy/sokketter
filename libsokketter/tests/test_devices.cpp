@@ -13,23 +13,37 @@
 #include <thread>
 
 namespace {
+    /**
+     * @brief creates strips on simulated connections, outside any device database.
+     */
     class device_test : public ::testing::Test
     {
     protected:
         /**
          * @brief these strips belong to no device database.
+         * @return true, as if the save succeeded.
          */
         static auto no_persist() -> bool
         {
             return true;
         }
 
+        /**
+         * @brief creates the strip a search would create for a simulated USB strip.
+         * @param host the simulated strip.
+         * @return the strip, or nullptr if it did not answer.
+         */
         static auto create_usb(const std::shared_ptr<fakes::usb_host> &host)
             -> std::shared_ptr<sokketter::power_strip>
         {
             return power_strip_models::create(fakes::make_usb_communication(host), no_persist);
         }
 
+        /**
+         * @brief creates the strip a search would create for a simulated LAN strip.
+         * @param host the simulated strip, found at its current address.
+         * @return the strip, or nullptr if it did not answer.
+         */
         static auto create_lan(const std::shared_ptr<fakes::lan_host> &host)
             -> std::shared_ptr<sokketter::power_strip>
         {
@@ -37,6 +51,11 @@ namespace {
                 fakes::make_lan_communication(host, host->current_address()), no_persist);
         }
 
+        /**
+         * @brief stores a password without trying it, as loading devices.json does.
+         * @param strip the strip; must be one of the library's strips.
+         * @param password the password to store.
+         */
         static auto store_password(sokketter::power_strip &strip, const std::string &password)
             -> void
         {
@@ -46,6 +65,11 @@ namespace {
             base.restore(record);
         }
 
+        /**
+         * @brief the model of one of the library's strips.
+         * @param strip the strip.
+         * @return its row of the model table.
+         */
         static auto model_of(const std::shared_ptr<sokketter::power_strip> &strip)
             -> const power_strip_model &
         {
@@ -207,7 +231,9 @@ TEST_F(device_test, lan_strip_logs_in_switches_and_logs_out)
                                              "POST / cte2=1", "GET /login.html "}));
     EXPECT_TRUE(host->states[1]);
 
-    /** @brief the answer to the switch request refreshes the cached states. */
+    /**
+     * @brief the answer to the switch request refreshes the cached states.
+     */
     host->clear_requests();
     EXPECT_EQ(strip->power_state(1).is_on, std::optional<bool>(true));
     EXPECT_TRUE(host->recorded_requests().empty());
@@ -303,7 +329,9 @@ TEST_F(device_test, a_strip_detached_during_a_transfer_finishes_it)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
-    /** @brief a search marks the strip offline while the switch is still on the wire. */
+    /**
+     * @brief a search marks the strip offline while the switch is still on the wire.
+     */
     dynamic_cast<power_strip_base &>(*strip).detach();
     host->hold_writes = false;
     writer.join();
@@ -315,7 +343,9 @@ TEST_F(device_test, a_strip_detached_during_a_transfer_finishes_it)
 
 TEST_F(device_test, the_model_table_names_match_the_displayed_names)
 {
-    /** @brief the names the library showed before the table existed. */
+    /**
+     * @brief the names the library showed before the table existed.
+     */
     const std::map<std::string, std::string> displayed_names = {
         {"GEMBIRD-MSIS-PM", "Gembird MSIS-PM"},
         {"GEMBIRD-MSIS-PM2", "Gembird MSIS-PM (2)"},
@@ -327,7 +357,9 @@ TEST_F(device_test, the_model_table_names_match_the_displayed_names)
 
     for (const auto &entry : power_strip_models::all())
     {
-        /** @brief a model added later has no earlier name to keep. */
+        /**
+         * @brief a model added later has no earlier name to keep.
+         */
         const auto earlier = displayed_names.find(entry.model.storage_key);
         if (earlier != displayed_names.end())
         {

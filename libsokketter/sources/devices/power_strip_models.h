@@ -17,6 +17,9 @@ class power_strip_base;
  */
 struct supported_model
 {
+    /**
+     * @brief what is fixed about the model.
+     */
     power_strip_model model;
 
     /**
@@ -24,6 +27,9 @@ struct supported_model
      */
     kommpot::device_identification identification;
 
+    /**
+     * @brief creates a detached strip of this model.
+     */
     std::shared_ptr<power_strip_base> (*create)(
         const power_strip_model &model, persist_function persist);
 };
@@ -33,12 +39,15 @@ struct supported_model
  */
 namespace power_strip_models {
     /**
-     * @brief the table, in the order searches use it.
+     * @brief the table of supported models.
+     * @return every supported model, in the order searches use them.
      */
     auto all() -> const std::vector<supported_model> &;
 
     /**
      * @brief what to search for to find the models the filter allows.
+     * @param filter the buses to search.
+     * @return one identification per model on an included bus.
      */
     auto search_identifications(const sokketter::device_filter &filter)
         -> std::vector<kommpot::device_identification>;
@@ -48,6 +57,9 @@ namespace power_strip_models {
      */
     struct last_address_probe
     {
+        /**
+         * @brief what to look for at the last known address.
+         */
         kommpot::http_device_identification identification;
 
         /**
@@ -56,18 +68,28 @@ namespace power_strip_models {
         std::shared_ptr<power_strip_base> device;
     };
 
+    /**
+     * @brief the probes of the last known addresses of the stored network strips.
+     * @param database the stored strips.
+     * @param filter the buses to search; strips on other buses get no probe.
+     * @return one probe per stored network strip with a known address and identity.
+     */
     auto last_address_probes(const std::vector<std::shared_ptr<power_strip_base>> &database,
         const sokketter::device_filter &filter) -> std::vector<last_address_probe>;
 
     /**
      * @brief creates and initializes the strip a found connection belongs to.
+     * @param communication the connection a search found.
+     * @param persist saves the device database the strip will belong to.
      * @return nullptr if no model matches or the strip does not answer.
      */
     auto create(std::shared_ptr<kommpot::device_communication> communication,
         const persist_function &persist) -> std::shared_ptr<power_strip_base>;
 
     /**
-     * @brief the model stored under the given name in devices.json, or nullptr.
+     * @brief finds a model by its name in devices.json.
+     * @param storage_key the stored name.
+     * @return the model, or nullptr if no supported model has that name.
      */
     auto find(const std::string &storage_key) -> const supported_model *;
 } // namespace power_strip_models

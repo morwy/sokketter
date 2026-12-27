@@ -16,9 +16,20 @@ namespace {
      */
     struct received_messages
     {
+        /**
+         * @brief guards messages.
+         */
         std::mutex mutex;
+
+        /**
+         * @brief every message received, in order.
+         */
         std::vector<std::string> messages;
 
+        /**
+         * @brief a logging callback that records each message.
+         * @return the callback; this object must outlive it.
+         */
         auto callback() -> std::function<void(sokketter::callback_response_structure)>
         {
             return [this](const sokketter::callback_response_structure &response) {
@@ -27,6 +38,10 @@ namespace {
             };
         }
 
+        /**
+         * @brief the number of messages received.
+         * @return the number.
+         */
         auto count() -> size_t
         {
             const std::lock_guard<std::mutex> lock(mutex);
@@ -34,6 +49,12 @@ namespace {
         }
     };
 
+    /**
+     * @brief logging settings that send messages to a collector.
+     * @param received the collector; must outlive the settings' callback.
+     * @param level the lowest level to pass on.
+     * @return the settings.
+     */
     auto settings_for(received_messages &received, sokketter::logging_level level)
         -> sokketter::settings_structure
     {
@@ -126,7 +147,9 @@ TEST(logging_test, kommpot_can_log_while_logging_is_off_and_after_stop)
 
     ASSERT_TRUE(kommpot::initialize());
 
-    /** @brief a made-up USB id: the search finds nothing, and kommpot logs that. */
+    /**
+     * @brief a made-up USB id: the search finds nothing, and kommpot logs that.
+     */
     kommpot::usb_device_identification nobody;
     nobody.vendor_id = 0x1234;
     nobody.product_id = 0x5678;

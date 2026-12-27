@@ -8,12 +8,25 @@
 #include <spdlog/spdlog.h>
 
 namespace sokketter {
+    /**
+     * @brief converts a socket's settings to its devices.json form; found by nlohmann::json.
+     * @param j receives the JSON object.
+     * @param s the socket's settings.
+     */
     void to_json(nlohmann::json &j, const sokketter::socket_configuration &s)
     {
         j = nlohmann::json{{"name", s.name}, {"description", s.description},
             {"configurable-reset-msec", s.configurable_reset_msec}};
     }
 
+    /**
+     * @brief reads a socket's settings from devices.json; found by nlohmann::json.
+     *
+     * A missing field gets an empty or zero value.
+     *
+     * @param j the JSON object.
+     * @param s receives the socket's settings.
+     */
     void from_json(const nlohmann::json &j, sokketter::socket_configuration &s)
     {
         s.name = j.value("name", "");
@@ -21,6 +34,9 @@ namespace sokketter {
         s.configurable_reset_msec = j.value("configurable-reset-msec", 0);
     }
 
+    /**
+     * @brief how the authentication type is written in devices.json; UNKNOWN is written as null.
+     */
     NLOHMANN_JSON_SERIALIZE_ENUM(sokketter::power_strip_authentication_type,
         {
             {sokketter::power_strip_authentication_type::UNKNOWN, nullptr},
@@ -31,6 +47,11 @@ namespace sokketter {
 } // namespace sokketter
 
 namespace {
+    /**
+     * @brief converts a stored strip to its devices.json entry.
+     * @param record the stored strip.
+     * @return the JSON object; the field names never change, as released files use them.
+     */
     auto to_json(const stored_power_strip &record) -> nlohmann::json
     {
         return nlohmann::json{{"type", record.storage_key}, {"id", record.id},
@@ -40,6 +61,14 @@ namespace {
             {"sockets", record.settings.sockets}};
     }
 
+    /**
+     * @brief reads a stored strip from its devices.json entry.
+     *
+     * A missing field gets an empty value; the authentication type then is UNKNOWN.
+     *
+     * @param j the JSON object of one entry.
+     * @return the stored strip.
+     */
     auto from_json(const nlohmann::json &j) -> stored_power_strip
     {
         stored_power_strip record;

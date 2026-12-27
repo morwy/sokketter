@@ -9,8 +9,10 @@
 #include <string>
 
 /**
- * @brief the text the CLI prints for a socket's status: "NAME, status: on/off/unknown".
+ * @brief the text the CLI prints for a socket's status.
+ * @param device the strip to read.
  * @param socket zero-based.
+ * @return "NAME, status: on", "off", or "unknown" if the state could not be read.
  */
 inline auto socket_status_text(const std::shared_ptr<sokketter::power_strip> &device, size_t socket)
     -> std::string

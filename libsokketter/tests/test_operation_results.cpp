@@ -14,10 +14,16 @@
 namespace {
     using sokketter::operation_result;
 
-    /** @brief sets or clears the fake strips' opt-in password for one test. */
+    /**
+     * @brief sets or clears the fake strips' opt-in password for one test.
+     */
     class test_password
     {
     public:
+        /**
+         * @brief sets or clears the opt-in password.
+         * @param value the password, or nullptr to clear it.
+         */
         explicit test_password(const char *value)
         {
             if (value == nullptr)
@@ -30,23 +36,45 @@ namespace {
             }
         }
 
+        /**
+         * @brief clears the opt-in password.
+         */
         ~test_password()
         {
             test_support::unset_env(NAME);
         }
 
+        /**
+         * @brief not copyable: the password is cleared once.
+         */
         test_password(const test_password &) = delete;
+
+        /**
+         * @brief not copyable: the password is cleared once.
+         */
         auto operator=(const test_password &) -> test_password & = delete;
 
     private:
+        /**
+         * @brief the environment variable the fake strips read.
+         */
         static constexpr const char *NAME = "LIBSOKKETTER_TEST_DEVICE_PASSWORD";
     };
 
+    /**
+     * @brief these strips belong to no device database.
+     * @return true, as if the save succeeded.
+     */
     auto no_persist() -> bool
     {
         return true;
     }
 
+    /**
+     * @brief finds a row of the model table; fails the test if there is none.
+     * @param storage_key the model's name in devices.json.
+     * @return the model.
+     */
     auto model_of(const char *storage_key) -> const power_strip_model &
     {
         const auto *entry = power_strip_models::find(storage_key);
@@ -54,10 +82,15 @@ namespace {
         return entry->model;
     }
 
-    /** @brief makes the device operations callable from the tests. */
+    /**
+     * @brief a USB strip whose device operations the tests can call.
+     */
     class usb_probe : public energenie_usb_strip
     {
     public:
+        /**
+         * @brief creates a detached Gembird SIS-PM.
+         */
         usb_probe()
             : energenie_usb_strip(model_of("GEMBIRD-SIS-PM"), no_persist)
         {}
@@ -67,9 +100,15 @@ namespace {
         using energenie_usb_strip::write_power;
     };
 
+    /**
+     * @brief a LAN strip whose device operations the tests can call.
+     */
     class lan_probe : public energenie_lan_strip
     {
     public:
+        /**
+         * @brief creates a detached EG-PMxx-LAN.
+         */
         lan_probe()
             : energenie_lan_strip(model_of("ENERGENIE-EG-PMXX-LAN"), no_persist)
         {}
@@ -78,15 +117,25 @@ namespace {
         using energenie_lan_strip::read_power;
         using energenie_lan_strip::write_power;
 
+        /**
+         * @brief stores a password without trying it.
+         * @param password the password to store.
+         */
         auto store_password(const std::string &password) -> void
         {
             update_state([&password](strip_state &state) { state.password = password; });
         }
     };
 
+    /**
+     * @brief a fake strip whose device operations the tests can call.
+     */
     class fake_probe : public test_device
     {
     public:
+        /**
+         * @brief creates fake strip number 1.
+         */
         fake_probe()
             : test_device(1)
         {}
@@ -218,7 +267,9 @@ TEST(operation_result_test, a_rejected_password_is_never_stored)
     EXPECT_TRUE(strip.info().has_valid_credentials);
     EXPECT_EQ(saves, 1);
 
-    /** @brief a later rejected password keeps the accepted one. */
+    /**
+     * @brief a later rejected password keeps the accepted one.
+     */
     EXPECT_EQ(strip.log_in("wrong again"), operation_result::PASSWORD_REJECTED);
     EXPECT_EQ(strip.record().password, host->password);
     EXPECT_EQ(strip.verify_login(), operation_result::OK);

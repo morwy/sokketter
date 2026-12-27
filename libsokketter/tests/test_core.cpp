@@ -15,16 +15,32 @@
 namespace {
     /**
      * @brief the core under test never asks GitHub.
+     * @return an empty text, as for a failed request.
      */
     auto no_update_fetch() -> std::string
     {
         return "";
     }
 
+    /**
+     * @brief the MAC address of the default simulated LAN strip.
+     */
     constexpr auto LAN_ID = "88:B6:27:00:00:01";
+
+    /**
+     * @brief the MAC address of a second simulated LAN strip.
+     */
     constexpr auto OTHER_LAN_ID = "88:B6:27:00:00:02";
+
+    /**
+     * @brief the serial number of the default simulated USB strip.
+     */
     constexpr auto USB_ID = "01:01:4f:c9:24";
 
+    /**
+     * @brief a filter for USB strips only.
+     * @return the filter.
+     */
     auto usb_only() -> sokketter::device_filter
     {
         sokketter::device_filter filter;
@@ -32,6 +48,10 @@ namespace {
         return filter;
     }
 
+    /**
+     * @brief a filter for network strips only.
+     * @return the filter.
+     */
     auto ethernet_only() -> sokketter::device_filter
     {
         sokketter::device_filter filter;
@@ -39,6 +59,10 @@ namespace {
         return filter;
     }
 
+    /**
+     * @brief a filter that includes no bus.
+     * @return the filter.
+     */
     auto nothing() -> sokketter::device_filter
     {
         sokketter::device_filter filter;
@@ -47,6 +71,11 @@ namespace {
         return filter;
     }
 
+    /**
+     * @brief the identities of a list of strips, for comparing lists.
+     * @param strips the strips.
+     * @return their identities, sorted; "<null>" for a null pointer.
+     */
     auto ids_of(const std::vector<std::shared_ptr<sokketter::power_strip>> &strips)
         -> std::vector<std::string>
     {
@@ -64,11 +93,30 @@ namespace {
      */
     struct search_run
     {
+        /**
+         * @brief raised when the search reports COMPLETED.
+         */
         test_support::signal completed;
+
+        /**
+         * @brief guards deliveries and statuses.
+         */
         std::mutex mutex;
+
+        /**
+         * @brief every list the device callback received, in order.
+         */
         std::vector<std::vector<std::shared_ptr<sokketter::power_strip>>> deliveries;
+
+        /**
+         * @brief every status the status callback received, in order.
+         */
         std::vector<sokketter::enumeration_status> statuses;
 
+        /**
+         * @brief a device callback that records each list.
+         * @return the callback; this run must outlive it.
+         */
         auto device_cb() -> sokketter::device_callback
         {
             return [this](std::vector<std::shared_ptr<sokketter::power_strip>> &strips) {
@@ -77,6 +125,10 @@ namespace {
             };
         }
 
+        /**
+         * @brief a status callback that records each status and raises completed at the end.
+         * @return the callback; this run must outlive it.
+         */
         auto status_cb() -> sokketter::status_callback
         {
             return [this](sokketter::enumeration_status status) {
@@ -91,6 +143,10 @@ namespace {
             };
         }
 
+        /**
+         * @brief the latest list the device callback received.
+         * @return the list, or an empty one if none arrived.
+         */
         auto last_delivery() -> std::vector<std::shared_ptr<sokketter::power_strip>>
         {
             const std::lock_guard<std::mutex> lock(mutex);
@@ -98,6 +154,10 @@ namespace {
                                       : deliveries.back();
         }
 
+        /**
+         * @brief the number of statuses received.
+         * @return the number.
+         */
         auto status_count() -> size_t
         {
             const std::lock_guard<std::mutex> lock(mutex);
@@ -105,19 +165,40 @@ namespace {
         }
     };
 
+    /**
+     * @brief a core of its own per test, searching simulated strips, with an empty storage
+     * folder.
+     */
     class core_test : public ::testing::Test
     {
     protected:
+        /**
+         * @brief the test's own storage folder.
+         */
         test_support::storage_folder storage;
+
+        /**
+         * @brief the simulated strips the core finds.
+         */
         fakes::search search;
+
+        /**
+         * @brief the core under test, or nullptr while stopped.
+         */
         std::unique_ptr<sokketter_core> core;
 
+        /**
+         * @brief creates and initializes a core; fails the test if initializing fails.
+         */
         auto start_core() -> void
         {
             core = std::make_unique<sokketter_core>(search, no_update_fetch);
             ASSERT_TRUE(core->initialize());
         }
 
+        /**
+         * @brief deinitializes and destroys the core, if one runs.
+         */
         auto stop_core() -> void
         {
             if (core)
@@ -127,17 +208,29 @@ namespace {
             }
         }
 
+        /**
+         * @brief starts a new core, as a new session of an application would.
+         */
         auto restart_core() -> void
         {
             stop_core();
             start_core();
         }
 
+        /**
+         * @brief stops the core before the storage folder is removed.
+         */
         auto TearDown() -> void override
         {
             stop_core();
         }
 
+        /**
+         * @brief adds a simulated LAN strip.
+         * @param mac its MAC address.
+         * @param address its IP address.
+         * @return the strip, to change its behavior.
+         */
         auto add_lan(const std::string &mac, const std::string &address)
             -> std::shared_ptr<fakes::lan_host>
         {
@@ -148,6 +241,10 @@ namespace {
             return host;
         }
 
+        /**
+         * @brief adds a simulated USB strip with the default serial number.
+         * @return the strip, to change its behavior.
+         */
         auto add_usb() -> std::shared_ptr<fakes::usb_host>
         {
             auto host = std::make_shared<fakes::usb_host>();
@@ -155,6 +252,11 @@ namespace {
             return host;
         }
 
+        /**
+         * @brief reads one strip's entry from devices.json.
+         * @param id the strip's identity.
+         * @return the entry, or null JSON if there is none.
+         */
         auto stored_entry(const std::string &id) -> nlohmann::json
         {
             for (const auto &entry : storage.read_database())
@@ -237,7 +339,9 @@ TEST_F(core_test, old_files_without_address_and_authentication_type_load)
 
     auto usb = core->registry().find("aa:bb");
     ASSERT_NE(usb, nullptr);
-    /** @brief a missing name loads as an empty text, not as the default name. */
+    /**
+     * @brief a missing name loads as an empty text, not as the default name.
+     */
     EXPECT_EQ(usb->info().settings.name, "");
     EXPECT_EQ(usb->info().authentication, sokketter::power_strip_authentication_type::NONE);
     EXPECT_EQ(usb->model().storage_key, "GEMBIRD-SIS-PM");
@@ -251,7 +355,9 @@ TEST_F(core_test, a_stored_lan_strip_is_reattached_at_its_last_known_address)
 
     restart_core();
 
-    /** @brief only the probe of the last known address can find it now. */
+    /**
+     * @brief only the probe of the last known address can find it now.
+     */
     host->hidden_from_search = true;
 
     const auto strips = core->enumerator().run(ethernet_only());
@@ -270,7 +376,9 @@ TEST_F(core_test, a_foreign_host_at_the_last_known_address_is_not_taken_for_the_
     ASSERT_EQ(core->registry().find(LAN_ID)->apply(settings), sokketter::operation_result::OK);
     restart_core();
 
-    /** @brief the stored strip moved, another strip now answers at its old address. */
+    /**
+     * @brief the stored strip moved, another strip now answers at its old address.
+     */
     host->set_address("192.168.1.30");
     add_lan(OTHER_LAN_ID, "192.168.1.20");
 
@@ -281,7 +389,9 @@ TEST_F(core_test, a_foreign_host_at_the_last_known_address_is_not_taken_for_the_
     EXPECT_EQ(core->registry().find(OTHER_LAN_ID)->address(), "192.168.1.20");
     EXPECT_TRUE(core->registry().find(LAN_ID)->is_connected());
 
-    /** @brief the stored settings stay with the strip they belong to. */
+    /**
+     * @brief the stored settings stay with the strip they belong to.
+     */
     EXPECT_EQ(core->registry().find(LAN_ID)->info().settings.name, "Desk");
     EXPECT_EQ(core->registry().find(OTHER_LAN_ID)->info().settings.name, "Unnamed power strip");
 }
@@ -420,7 +530,9 @@ TEST_F(core_test, a_search_still_running_at_shutdown_is_saved)
     core->enumerator().start(ethernet_only(), run.device_cb(), run.status_cb());
     ASSERT_TRUE(search.wait_for_async_searches(1));
 
-    /** @brief returns although the search did not finish; the late result is still stored. */
+    /**
+     * @brief returns although the search did not finish; the late result is still stored.
+     */
     stop_core();
 
     EXPECT_EQ(stored_entry(LAN_ID).value("id", ""), LAN_ID);
@@ -532,7 +644,9 @@ TEST_F(core_test, a_name_that_is_not_text_keeps_the_previous_file)
 
 TEST_F(core_test, a_device_list_that_cannot_be_read_is_not_overwritten)
 {
-    /** @brief a folder where the file should be cannot be read as a device list. */
+    /**
+     * @brief a folder where the file should be cannot be read as a device list.
+     */
     std::filesystem::create_directories(storage.database_path());
     {
         std::ofstream marker(storage.database_path() / "keep");
@@ -559,7 +673,9 @@ TEST_F(core_test, a_rename_does_not_undo_an_address_the_search_just_stored)
     auto strip = core->registry().find(LAN_ID);
     ASSERT_NE(strip, nullptr);
 
-    /** @brief the edit page was opened before the search found the strip at a new address. */
+    /**
+     * @brief the edit page was opened before the search found the strip at a new address.
+     */
     auto settings = strip->info().settings;
 
     host->set_address("192.168.1.40");
@@ -656,7 +772,9 @@ TEST_F(core_test, apply_after_the_registry_closed_reports_not_saved)
     auto strip = core->registry().find(USB_ID);
     ASSERT_NE(strip, nullptr);
 
-    /** @brief as the library's own core, this one outlives deinitialize(). */
+    /**
+     * @brief as the library's own core, this one outlives deinitialize().
+     */
     core->deinitialize();
 
     auto settings = strip->info().settings;
@@ -676,7 +794,9 @@ TEST_F(core_test, a_blocking_search_returns_only_the_strips_the_filter_includes)
     EXPECT_EQ(ids_of(core->enumerator().run(ethernet_only())), (std::vector<std::string>{LAN_ID}));
     EXPECT_TRUE(core->enumerator().run(nothing()).empty());
 
-    /** @brief the strips left out are still stored. */
+    /**
+     * @brief the strips left out are still stored.
+     */
     EXPECT_NE(core->registry().find(LAN_ID), nullptr);
     EXPECT_NE(core->registry().find(USB_ID), nullptr);
 }

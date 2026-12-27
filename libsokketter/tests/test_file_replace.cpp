@@ -9,6 +9,11 @@
 #include <sstream>
 
 namespace {
+    /**
+     * @brief reads a whole file.
+     * @param path the file.
+     * @return its content, or an empty text if it cannot be read.
+     */
     auto read_text(const std::filesystem::path &path) -> std::string
     {
         std::ifstream file(path);
@@ -17,6 +22,11 @@ namespace {
         return content.str();
     }
 
+    /**
+     * @brief counts the temporary files replace_file() left behind.
+     * @param folder the folder to look in.
+     * @return the number of files whose name contains ".tmp.".
+     */
     auto leftovers(const std::filesystem::path &folder) -> size_t
     {
         size_t count = 0;

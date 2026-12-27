@@ -21,12 +21,19 @@
 class device_search
 {
 public:
+    /**
+     * @brief the connections a search found.
+     */
     using communications = std::vector<std::shared_ptr<kommpot::device_communication>>;
 
+    /**
+     * @brief destroys the search.
+     */
     virtual ~device_search() = default;
 
     /**
      * @brief prepares the search; kommpot::initialize().
+     * @return true if searches can run.
      */
     virtual auto start() -> bool = 0;
 
@@ -38,12 +45,18 @@ public:
 
     /**
      * @brief blocking search for the given identifications.
+     * @param identifications what to search for.
+     * @return the connections to the devices that were found.
      */
     virtual auto find(const std::vector<kommpot::device_identification> &identifications)
         -> communications = 0;
 
     /**
      * @brief asynchronous search for the given identifications.
+     * @param identifications what to search for.
+     * @param device_cb receives the connections to the devices that were found.
+     * @param status_cb receives the progress of the search, ending with COMPLETED unless the
+     * search was rejected.
      */
     virtual auto find_async(const std::vector<kommpot::device_identification> &identifications,
         kommpot::device_callback device_cb, kommpot::status_callback status_cb) -> void = 0;

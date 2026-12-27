@@ -9,7 +9,9 @@
 
 namespace {
     /**
-     * @brief the list as the public callbacks receive it.
+     * @brief converts the registry's list to the one the public callbacks receive.
+     * @param strips the registry's list.
+     * @return the same strips, as public power strips.
      */
     auto to_public(const device_registry::strips &strips)
         -> std::vector<std::shared_ptr<sokketter::power_strip>>

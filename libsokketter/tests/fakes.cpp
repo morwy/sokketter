@@ -6,23 +6,46 @@
 #include <variant>
 
 namespace {
+    /**
+     * @brief the number of USB transfers running right now, over all simulated USB strips.
+     */
     std::atomic_int g_usb_transfers_now = 0;
+
+    /**
+     * @brief the highest number of USB transfers seen running at the same time.
+     */
     std::atomic_int g_usb_transfers_max = 0;
 
+    /**
+     * @brief counts one USB transfer for as long as it lives.
+     */
     struct usb_transfer_scope
     {
+        /**
+         * @brief counts the transfer and updates the highest number seen.
+         */
         usb_transfer_scope()
         {
             const int now = ++g_usb_transfers_now;
             int seen = g_usb_transfers_max.load();
             while (now > seen && !g_usb_transfers_max.compare_exchange_weak(seen, now)) {}
         }
+
+        /**
+         * @brief stops counting the transfer.
+         */
         ~usb_transfer_scope()
         {
             --g_usb_transfers_now;
         }
     };
 
+    /**
+     * @brief matches a value as kommpot matches an identification field.
+     * @param pattern an exact value, a prefix ending in "*", or empty or "*" for anything.
+     * @param value the value to check.
+     * @return true if the value matches.
+     */
     auto wildcard_matches(const std::string &pattern, const std::string &value) -> bool
     {
         if (pattern.empty() || pattern == "*")
@@ -38,14 +61,26 @@ namespace {
         return pattern == value;
     }
 
+    /**
+     * @brief a connection to a simulated USB strip, speaking the strips' control transfers.
+     */
     class usb_communication : public kommpot::device_communication
     {
     public:
+        /**
+         * @brief creates a closed connection.
+         * @param host the simulated strip.
+         */
         explicit usb_communication(std::shared_ptr<fakes::usb_host> host)
             : kommpot::device_communication(identification_of(*host))
             , m_host(std::move(host))
         {}
 
+        /**
+         * @brief what a search reports for the strip.
+         * @param host the simulated strip.
+         * @return the strip's vendor id, product id and port.
+         */
         static auto identification_of(const fakes::usb_host &host)
             -> kommpot::usb_device_identification
         {
@@ -56,6 +91,10 @@ namespace {
             return identification;
         }
 
+        /**
+         * @brief opens the connection.
+         * @return false while the strip is absent or fail_open is set.
+         */
         auto open() -> bool override
         {
             if (m_host->fail_open || !m_host->present)
@@ -66,21 +105,39 @@ namespace {
             return true;
         }
 
+        /**
+         * @brief tells whether the connection is open.
+         * @return true while open.
+         */
         auto is_open() -> bool override
         {
             return m_open;
         }
 
+        /**
+         * @brief closes the connection.
+         */
         void close() override
         {
             m_open = false;
         }
 
+        /**
+         * @brief the connection's endpoints; the strips' protocols need none.
+         * @return an empty list.
+         */
         auto endpoints() -> std::vector<kommpot::endpoint_information> override
         {
             return {};
         }
 
+        /**
+         * @brief answers a control transfer that reads the serial number or a socket's state.
+         * @param configuration the control transfer.
+         * @param data receives the five answer bytes.
+         * @param size_bytes the size of data; at least five.
+         * @return false while closed, while fail_transfer is set, or for an unknown request.
+         */
         auto read(const kommpot::transfer_configuration &configuration, void *data,
             size_t size_bytes) -> bool override
         {
@@ -110,6 +167,17 @@ namespace {
             return true;
         }
 
+        /**
+         * @brief records a control transfer that switches a socket, and switches it.
+         *
+         * Waits while hold_writes is set; otherwise takes a little time, so that transfers of
+         * two strips would overlap if they could.
+         *
+         * @param configuration the control transfer.
+         * @param data the five payload bytes.
+         * @param size_bytes the size of data; at least five.
+         * @return false while closed or while fail_transfer is set.
+         */
         auto write(const kommpot::transfer_configuration &configuration, void *data,
             size_t size_bytes) -> bool override
         {
@@ -133,7 +201,9 @@ namespace {
             }
             else
             {
-                /** @brief long enough for a second strip's transfer to overlap, if it could. */
+                /**
+                 * @brief long enough for a second strip's transfer to overlap, if it could.
+                 */
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
 
@@ -151,29 +221,58 @@ namespace {
             return true;
         }
 
+        /**
+         * @brief describes an error code.
+         * @return an empty text: the fakes have no error codes.
+         */
         auto get_error_string(const uint32_t &) const -> std::string override
         {
             return "";
         }
 
+        /**
+         * @brief the operating system's handle.
+         * @return nullptr: there is none.
+         */
         auto native_handle() const -> void * override
         {
             return nullptr;
         }
 
     private:
+        /**
+         * @brief the simulated strip.
+         */
         std::shared_ptr<fakes::usb_host> m_host;
+
+        /**
+         * @brief true while open.
+         */
         bool m_open = false;
     };
 
+    /**
+     * @brief a connection to a simulated LAN strip, serving its login and status pages.
+     */
     class lan_communication : public kommpot::device_communication
     {
     public:
+        /**
+         * @brief creates a closed connection.
+         * @param host the simulated strip.
+         * @param address the address the connection goes to.
+         */
         lan_communication(std::shared_ptr<fakes::lan_host> host, const std::string &address)
             : kommpot::device_communication(identification_of(*host, address))
             , m_host(std::move(host))
         {}
 
+        /**
+         * @brief what a search reports for the strip.
+         * @param host the simulated strip.
+         * @param address the address the strip was found at.
+         * @return the address, the strip's MAC address and port 80.
+         */
         static auto identification_of(const fakes::lan_host &host, const std::string &address)
             -> kommpot::http_device_identification
         {
@@ -184,6 +283,10 @@ namespace {
             return identification;
         }
 
+        /**
+         * @brief opens the connection.
+         * @return false while the strip is absent or fail_open is set.
+         */
         auto open() -> bool override
         {
             if (m_host->fail_open || !m_host->present)
@@ -194,21 +297,41 @@ namespace {
             return true;
         }
 
+        /**
+         * @brief tells whether the connection is open.
+         * @return true while open.
+         */
         auto is_open() -> bool override
         {
             return m_open;
         }
 
+        /**
+         * @brief closes the connection.
+         */
         void close() override
         {
             m_open = false;
         }
 
+        /**
+         * @brief the connection's endpoints; the strips' protocols need none.
+         * @return an empty list.
+         */
         auto endpoints() -> std::vector<kommpot::endpoint_information> override
         {
             return {};
         }
 
+        /**
+         * @brief records an HTTP request and prepares its answer.
+         *
+         * A login with the right password answers with the status page, a wrong one with the
+         * login form; a switch request answers with the status page while logged in.
+         *
+         * @param configuration the HTTP request.
+         * @return false while closed or while fail_requests is set.
+         */
         auto write(const kommpot::transfer_configuration &configuration, void *, size_t)
             -> bool override
         {
@@ -262,6 +385,13 @@ namespace {
             return true;
         }
 
+        /**
+         * @brief hands out the next part of the prepared answer.
+         * @param configuration the HTTP request; receives the number of bytes read.
+         * @param data receives the bytes.
+         * @param size_bytes the size of data.
+         * @return false once the whole answer was read.
+         */
         auto read(const kommpot::transfer_configuration &configuration, void *data,
             size_t size_bytes) -> bool override
         {
@@ -278,24 +408,55 @@ namespace {
             return true;
         }
 
+        /**
+         * @brief describes an error code.
+         * @return an empty text: the fakes have no error codes.
+         */
         auto get_error_string(const uint32_t &) const -> std::string override
         {
             return "";
         }
 
+        /**
+         * @brief the operating system's handle.
+         * @return nullptr: there is none.
+         */
         auto native_handle() const -> void * override
         {
             return nullptr;
         }
 
     private:
+        /**
+         * @brief the simulated strip.
+         */
         std::shared_ptr<fakes::lan_host> m_host;
+
+        /**
+         * @brief true while open.
+         */
         bool m_open = false;
+
+        /**
+         * @brief true after a login with the right password, until the next login page.
+         */
         bool m_logged_in = false;
+
+        /**
+         * @brief the answer to the latest request.
+         */
         std::string m_response;
+
+        /**
+         * @brief how much of the answer was read.
+         */
         size_t m_position = 0;
 
-        /** @attention called with the host mutex held. */
+        /**
+         * @brief the status page, with the current socket states.
+         * @return the page, containing "sockstates = [...]".
+         * @attention called with the host mutex held.
+         */
         auto status_page() const -> std::string
         {
             std::ostringstream page;
@@ -308,6 +469,10 @@ namespace {
             return page.str();
         }
 
+        /**
+         * @brief the login page.
+         * @return the page, containing the login form.
+         */
         static auto login_page() -> std::string
         {
             return "<html><form action=\"/login.html\" method=\"post\"></form></html>";
@@ -357,7 +522,9 @@ auto fakes::search::stop() -> void
 
     std::vector<std::thread> threads;
     {
-        /** @brief like kommpot::deinitialize(): a held search is released and finishes. */
+        /**
+         * @brief like kommpot::deinitialize(): a held search is released and finishes.
+         */
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_stopping = true;
         m_hold = false;
