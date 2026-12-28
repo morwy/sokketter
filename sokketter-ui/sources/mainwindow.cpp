@@ -964,8 +964,8 @@ auto MainWindow::forget_selected_device() -> void
 
     /**
      * @brief a forget that could not be saved still removes the strip from this session's list,
-     * but devices.json still holds its record. A connected strip is found again by the next
-     * search, so the warning promises nothing about the list.
+     * but devices.json keeps whatever it last held for it. A connected strip is found again by the
+     * next search, so the warning promises nothing about the list.
      */
     const auto result = sokketter::forget_device(m_device);
     if (result == sokketter::operation_result::NOT_SAVED)

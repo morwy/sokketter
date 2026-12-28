@@ -294,3 +294,31 @@ TEST_F(enumerator_test, a_search_stopped_during_its_last_delivery_reports_no_com
 
     EXPECT_FALSE(completed);
 }
+
+TEST_F(enumerator_test, a_stop_during_a_status_report_starts_no_search)
+{
+    device_enumerator enumerator(search, registry);
+
+    /**
+     * @brief the status callback blocks while it reports the network search, so stop() arrives
+     * after the check before the report and before the search the report announces.
+     */
+    test_support::signal reporting;
+    test_support::signal release;
+    enumerator.start(
+        ethernet_only(), nullptr, [&reporting, &release](sokketter::enumeration_status status) {
+            if (status == sokketter::enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES)
+            {
+                reporting.raise();
+                (void)release.wait();
+            }
+        });
+    ASSERT_TRUE(reporting.wait());
+
+    auto stopping = std::async(std::launch::async, [&]() { enumerator.stop(); });
+    EXPECT_EQ(stopping.wait_for(100ms), std::future_status::timeout);
+    release.raise();
+    ASSERT_EQ(stopping.wait_for(5s), std::future_status::ready);
+
+    EXPECT_EQ(search.network_searches, 0);
+}

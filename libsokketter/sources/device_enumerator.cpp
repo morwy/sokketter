@@ -184,6 +184,26 @@ auto device_enumerator::is_stopped() -> bool
     return m_is_stopped;
 }
 
+auto device_enumerator::report_unless_stopped(
+    const enumeration_request &request, sokketter::enumeration_status status) -> bool
+{
+    if (is_stopped())
+    {
+        return false;
+    }
+
+    if (request.status_cb)
+    {
+        request.status_cb(status);
+    }
+
+    /**
+     * @brief checked again after the report: a stop that came while the callback ran must not let
+     * the step it announces start, since stop() would then wait for all of it.
+     */
+    return !is_stopped();
+}
+
 auto device_enumerator::run(const sokketter::device_filter &filter)
     -> std::vector<std::shared_ptr<sokketter::power_strip>>
 {
@@ -456,19 +476,10 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
 
     if (request->filter.usb)
     {
-        /**
-         * @brief stop() was called before the search: neither its status is reported nor the
-         * search started, since a kommpot search cannot be cut short and stop() would have to
-         * wait for all of it. The same holds for every step below that starts with a check.
-         */
-        if (is_stopped())
+        if (!report_unless_stopped(
+                *request, sokketter::enumeration_status::LOOKING_FOR_NEW_USB_DEVICES))
         {
             return;
-        }
-
-        if (request->status_cb)
-        {
-            request->status_cb(sokketter::enumeration_status::LOOKING_FOR_NEW_USB_DEVICES);
         }
 
         sokketter::device_filter usb_filter;
@@ -492,19 +503,15 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
 
     if (request->filter.ethernet)
     {
-        if (is_stopped())
-        {
-            return;
-        }
-
         /**
          * @brief report that the enumeration started before the (potentially slow) last known
          * address probe, so that the caller shows feedback immediately instead of only after
          * the probe times out.
          */
-        if (request->status_cb)
+        if (!report_unless_stopped(
+                *request, sokketter::enumeration_status::LOOKING_FOR_KNOWN_ETHERNET_DEVICES))
         {
-            request->status_cb(sokketter::enumeration_status::LOOKING_FOR_KNOWN_ETHERNET_DEVICES);
+            return;
         }
 
         sokketter::device_filter eth_filter;
@@ -560,14 +567,10 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
         SPDLOG_LOGGER_DEBUG(
             SOKKETTER_LOGGER, "Supported devices: {}.", supported_eth_devices.size());
 
-        if (is_stopped())
+        if (!report_unless_stopped(
+                *request, sokketter::enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES))
         {
             return;
-        }
-
-        if (request->status_cb)
-        {
-            request->status_cb(sokketter::enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
         }
 
         const auto eth_devices = m_search.find(supported_eth_devices);
@@ -584,15 +587,7 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
         new_devices_received(eth_devices, handled_ids, eth_filter, request->device_cb);
     }
 
-    if (is_stopped())
-    {
-        return;
-    }
-
-    if (request->status_cb)
-    {
-        request->status_cb(sokketter::enumeration_status::COMPLETED);
-    }
+    (void)report_unless_stopped(*request, sokketter::enumeration_status::COMPLETED);
 }
 
 auto device_enumerator::new_devices_received(

@@ -69,7 +69,8 @@ public:
      * @param filter the buses to search; stored strips of the other buses are detached.
      * @param device_cb receives the whole list of known strips each time it changed.
      * @param status_cb receives the progress of the search, ending with COMPLETED unless a later
-     * request replaced it before it started or stop() ended it.
+     * request replaced it before it started or stop() ended it; no status is reported after
+     * stop() returns.
      */
     auto start(const sokketter::device_filter &filter, sokketter::device_callback device_cb,
         sokketter::status_callback status_cb) -> void;
@@ -194,6 +195,17 @@ private:
     auto is_stopped() -> bool;
 
     /**
+     * @brief reports a status of a search unless stop() was called, and tells whether the search
+     * may go on.
+     * @param request the request whose status callback receives the status.
+     * @param status the status to report.
+     * @return false if stop() was called before or while the status was reported: the search
+     * returns without starting the step the status announces.
+     */
+    auto report_unless_stopped(
+        const enumeration_request &request, sokketter::enumeration_status status) -> bool;
+
+    /**
      * @brief ends the blocking search of run(), and starts a background search that was requested
      * meanwhile.
      */
@@ -208,9 +220,15 @@ private:
         -> void;
 
     /**
-     * @brief runs one full enumeration on the search thread: the USB search, the last known
-     * address probe and the network search, all blocking, so that this function returns only
-     * when the whole enumeration is over.
+     * @brief runs one enumeration on the search thread: the USB search, the last known address
+     * probe and the network search, all blocking, so that nothing it started still runs when it
+     * returns.
+     *
+     * Stop rules for every step: a stop is checked before each status report, again before the
+     * search or probe that status announces (both through report_unless_stopped()), and after
+     * each search. It is never checked between the probe and its save, nor between a detach or
+     * an integration and the list that reports it. A stop ends the enumeration at the next check;
+     * a search already running is waited for, since kommpot cannot cut it short.
      * @param request the request (filter plus run callbacks) to execute.
      */
     auto run_enumeration(const std::shared_ptr<const enumeration_request> &request) -> void;

@@ -750,8 +750,8 @@ namespace sokketter {
      * @brief type alias for the status callback function.
      *
      * Receives every status an enumeration reports, ending with enumeration_status::COMPLETED,
-     * unless a later request replaced it before it started or deinitialize() stopped it: then
-     * no further status is reported.
+     * unless a later request replaced it before it started or deinitialize() stopped it. No
+     * status is reported after deinitialize() returns.
      *
      * @attention invoked on an enumeration thread.
      */
@@ -767,7 +767,8 @@ namespace sokketter {
      * of several such requests only the latest one runs.
      * @attention stored devices of the types the filter leaves out are detached (reported as
      * disconnected). A filter that includes no device type searches nothing, but still delivers
-     * the stored devices once and reports enumeration_status::COMPLETED.
+     * the stored devices once and reports enumeration_status::COMPLETED (see status_callback for
+     * when a search ends without it).
      */
     auto EXPORTED start_device_search(
         const device_filter &filter, device_callback device_cb, status_callback status_cb) -> void;
@@ -785,8 +786,8 @@ namespace sokketter {
      * @brief removes the power strip from the storage.
      * @param device the strip to forget.
      * @return OK; NOT_SAVED if the storage could not be written: the strip leaves the list of
-     * this session, but devices.json still holds it until a later change is saved. Either way, a
-     * connected strip is found again by the next search, as a new strip.
+     * this session, but devices.json keeps whatever it last held for it until a later change is
+     * saved. Either way, a connected strip is found again by the next search, as a new strip.
      */
     auto EXPORTED forget_device(const std::shared_ptr<sokketter::power_strip> &device)
         -> operation_result;
