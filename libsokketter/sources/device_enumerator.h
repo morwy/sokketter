@@ -62,7 +62,9 @@ public:
      * @param filter the buses to search; stored strips of the other buses are detached.
      * @return the whole database sorted by name, as a copy of the device pointers that stays
      * valid independently of any concurrent enumeration.
-     * @attention waits for a running search first: only one search runs at a time. Called from a
+     * @attention waits for a running search of the enumerator first: only one runs at a time, but
+     * a background search abandoned by the completion timeout may still run in kommpot, and its
+     * found devices are dropped. Called from a
      * search callback, it returns the known strips without searching, as waiting for the search
      * that runs the callback would never end.
      */
@@ -226,7 +228,7 @@ private:
 
     /**
      * @brief the generation of the latest run whose search reported COMPLETED, or whose wait was
-     * given up by the completion timeout; it never moves backwards.
+     * given up by the completion timeout. Only the run that claimed a generation waits for it.
      */
     uint64_t m_completed_generation = 0;
 

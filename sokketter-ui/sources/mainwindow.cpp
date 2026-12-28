@@ -945,6 +945,13 @@ auto MainWindow::save_new_configuration() -> void
         SPDLOG_LOGGER_ERROR(APP_LOGGER, "{}: saving the new settings failed: {}.",
             m_device->to_string(), sokketter::operation_result_to_string(result));
     }
+
+    if (result == sokketter::operation_result::NOT_SAVED)
+    {
+        warn_not_saved("Settings not saved",
+            "The new settings are used until the app closes, but could not be saved to "
+            "devices.json. They are kept only if a later change is saved.");
+    }
 }
 
 auto MainWindow::forget_selected_device() -> void
@@ -956,9 +963,24 @@ auto MainWindow::forget_selected_device() -> void
     }
 
     /**
-     * @brief a forget that could not be saved still removes the strip from this session's list.
+     * @brief a forget that could not be saved still removes the strip from this session's list,
+     * but devices.json still holds it and its stored password.
      */
-    (void)sokketter::forget_device(m_device);
+    const auto result = sokketter::forget_device(m_device);
+    if (result == sokketter::operation_result::NOT_SAVED)
+    {
+        SPDLOG_LOGGER_ERROR(
+            APP_LOGGER, "{}: forgetting the device could not be saved.", m_device->to_string());
+        warn_not_saved("Device not forgotten for good",
+            "The device is removed until the app closes, but devices.json could not be written. "
+            "It still holds the device and its stored password, and the device comes back at "
+            "the next start unless a later change is saved.");
+    }
+}
+
+auto MainWindow::warn_not_saved(const QString &title, const QString &text) -> void
+{
+    QMessageBox::warning(this, title, text);
 }
 
 auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
@@ -1017,7 +1039,7 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
 
                 /**
                  * @brief a login that worked but could not be saved still counts as a success for
-                 * this session; a dialog below says that it is not saved yet.
+                 * this session; a dialog below says that it is not saved.
                  */
                 return *outcome == sokketter::operation_result::OK ||
                        *outcome == sokketter::operation_result::NOT_SAVED;
@@ -1054,10 +1076,10 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
                      */
                     if (*outcome == sokketter::operation_result::NOT_SAVED)
                     {
-                        QMessageBox::warning(this, "Password not saved",
-                            "The device accepted the password, but it could not be saved yet. It "
-                            "is saved with the next change that can be saved, and asked for again "
-                            "if the app is closed before that.");
+                        warn_not_saved("Password not saved",
+                            "The device accepted the password, but it could not be saved to "
+                            "devices.json. It is used until the app closes and kept only if a "
+                            "later change is saved.");
                     }
                 }
                 else

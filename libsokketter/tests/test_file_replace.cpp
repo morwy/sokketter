@@ -1,12 +1,15 @@
 /**
- * @brief replace_file: the target holds either the old or the new content, never a mix.
+ * @brief replace_file: the target holds either the old or the new content, never a mix;
+ * overwrite_file: an in-place write never shows a reader an empty file.
  */
 #include "test_support.h"
 
 #include <file_replace.h>
 
+#include <atomic>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 namespace {
     /**
@@ -137,3 +140,56 @@ TEST(file_replace_test, the_target_keeps_its_permissions)
         fs::perms::owner_read | fs::perms::owner_write);
 }
 #endif
+
+TEST(file_replace_test, overwrite_in_place_never_leaves_an_empty_file)
+{
+    test_support::storage_folder folder;
+    const auto path = folder.path() / "in-place.json";
+    ASSERT_TRUE(replace_file(path, "a long first content"));
+
+    /**
+     * @brief shorter and longer content both end up exact: the file is cut only after writing.
+     */
+    ASSERT_TRUE(overwrite_file(path, "short"));
+    EXPECT_EQ(read_text(path), "short");
+
+    ASSERT_TRUE(overwrite_file(path, "a content longer than before"));
+    EXPECT_EQ(read_text(path), "a content longer than before");
+
+    EXPECT_FALSE(overwrite_file(folder.path() / "missing.json", "content"));
+    EXPECT_FALSE(std::filesystem::exists(folder.path() / "missing.json"));
+}
+
+TEST(file_replace_test, a_reader_never_sees_an_in_place_write_empty)
+{
+    test_support::storage_folder folder;
+    const auto path = folder.path() / "in-place.json";
+    const std::string first(256 * 1024, 'a');
+    const std::string second(200 * 1024, 'b');
+    ASSERT_TRUE(replace_file(path, first));
+
+    std::atomic_bool done = false;
+    std::atomic_bool saw_empty = false;
+    std::thread reader([&]() {
+        while (!done)
+        {
+            std::error_code error_code;
+            const auto size = std::filesystem::file_size(path, error_code);
+            if (!error_code && size == 0)
+            {
+                saw_empty = true;
+            }
+        }
+    });
+
+    bool all_written = true;
+    for (int write = 0; write < 300 && all_written; ++write)
+    {
+        all_written = overwrite_file(path, write % 2 == 0 ? second : first);
+    }
+
+    done = true;
+    reader.join();
+    EXPECT_TRUE(all_written);
+    EXPECT_FALSE(saw_empty);
+}

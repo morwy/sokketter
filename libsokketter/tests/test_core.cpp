@@ -753,7 +753,7 @@ TEST_F(core_test, a_strip_kept_after_deinitialize_reports_forgotten)
     EXPECT_NE(restored->info().settings.name, "Renamed after closing");
 }
 
-TEST_F(core_test, deinitialize_reports_a_session_that_could_not_be_saved)
+TEST_F(core_test, deinitialize_reports_a_session_whose_file_could_not_be_read)
 {
     storage.write_database("[]");
     start_core();

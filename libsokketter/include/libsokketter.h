@@ -38,8 +38,10 @@ namespace sokketter {
      * Nothing is saved here: every lasting change is saved when it is made, and reports
      * NOT_SAVED at once if it cannot be.
      *
-     * @return true unless devices.json could not be read in this session, so that it was left as
-     * it was and no change of the session was kept.
+     * @return true if devices.json was read, or did not exist yet, when the library was
+     * initialized. False if it could not be read, so that it was left as it was and no change of
+     * the session was kept; also false if its damaged entries could not be copied aside, if
+     * initialize() failed or was never called, and for a second call.
      * @attention This function should be called after all other functions of the library, and
      * never from a search callback, which it waits for.
      * @attention strips an application still holds report FORGOTTEN afterwards.
@@ -365,10 +367,10 @@ namespace sokketter {
         NOT_SUPPORTED = 7,
 
         /**
-         * @brief the change took effect, but could not be written to the storage yet.
+         * @brief the change took effect, but could not be written to the storage.
          *
-         * The change stays in memory: it is written with the next change of any strip that can
-         * be saved, and lost when the process ends without one.
+         * The change stays in memory until the process ends. It is kept only if a later change
+         * of any strip is saved, which never happens while devices.json could not be read.
          */
         NOT_SAVED = 8,
 
@@ -394,7 +396,7 @@ namespace sokketter {
      * storage; false otherwise.
      * @attention meant for power() and toggle(), which never return NOT_SAVED. For apply(),
      * log_in() and log_out(), whose only lasting effect is the saved change, check for OK: a
-     * NOT_SAVED change is not saved yet, and lost if nothing is saved before the process ends.
+     * NOT_SAVED change is kept only if a later change is saved before the process ends.
      */
     [[nodiscard]] constexpr auto succeeded(operation_result result) noexcept -> bool
     {

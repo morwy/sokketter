@@ -160,6 +160,40 @@ namespace {
     }
 } // namespace
 
+auto overwrite_file(const std::filesystem::path &path, const std::string &content) -> bool
+{
+    {
+        std::fstream file(path.string(), std::ios::in | std::ios::out | std::ios::binary);
+        if (!file.is_open())
+        {
+            SPDLOG_LOGGER_ERROR(
+                SOKKETTER_LOGGER, "Failed opening '{}' for writing!", path.string());
+            return false;
+        }
+
+        file.write(content.data(), static_cast<std::streamsize>(content.size()));
+        file.flush();
+        file.close();
+
+        if (file.fail())
+        {
+            SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "Failed writing '{}'!", path.string());
+            return false;
+        }
+    }
+
+    std::error_code error_code;
+    std::filesystem::resize_file(path, content.size(), error_code);
+    if (error_code)
+    {
+        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "Failed cutting '{}' to its new length: {}.",
+            path.string(), error_code.message());
+        return false;
+    }
+
+    return true;
+}
+
 auto replace_file(const std::filesystem::path &path, const std::string &content) -> bool
 {
     const auto destination = resolve_link(path);
@@ -172,7 +206,7 @@ auto replace_file(const std::filesystem::path &path, const std::string &content)
         SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER,
             "'{}' belongs to another user, so it is written in place to keep its owner.",
             destination.string());
-        return write_file(destination, content);
+        return overwrite_file(destination, content);
     }
 
     const auto temporary_path = temporary_path_for(destination);

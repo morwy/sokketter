@@ -194,7 +194,8 @@ auto device_enumerator::resume() -> void
         m_search_thread_abort = false;
 
         /**
-         * @brief the search layer was stopped and started again, so no search of it still runs.
+         * @brief the search layer was stopped and started again; the run that was waiting when it
+         * stopped is recorded as finished.
          */
         m_completed_generation = m_enumeration_generation;
         m_waiting_generation = 0;
@@ -252,9 +253,11 @@ auto device_enumerator::run(const sokketter::device_filter &filter)
     }
 
     /**
-     * @brief only one search runs at a time: a blocking search waits for a running background
-     * search, and a background search requested meanwhile waits for the blocking one. Otherwise
-     * each would detach the strips that only the other one found.
+     * @brief only one search of the enumerator runs at a time: a blocking search waits for a
+     * running background search, and a background search requested meanwhile waits for the
+     * blocking one. Otherwise each would detach the strips that only the other one found.
+     * @attention a background search abandoned by the completion timeout may still run in
+     * kommpot; its found devices are dropped.
      */
     {
         std::unique_lock<std::mutex> pending_lock(m_enumeration_pending_mutex);
@@ -673,8 +676,8 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
                 }
 
                 /**
-                 * @attention the completion is recorded even once the enumerator is stopped, so
-                 * that a later run knows kommpot's search is over.
+                 * @attention the completion is recorded even once the enumerator is stopped; only
+                 * the run that claimed this generation waits for it.
                  */
                 if (status == kommpot::enumeration_status::COMPLETED)
                 {

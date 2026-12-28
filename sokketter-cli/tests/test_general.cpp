@@ -48,11 +48,13 @@ namespace {
      * GitHub request, so every subcommand test is at the mercy of the runner's persisted state.
      */
     auto default_update_check_cache_path() -> std::filesystem::path
-    { return std::filesystem::temp_directory_path() / "sokketter-cli-tests-update-check.json"; }
+    {
+        return std::filesystem::temp_directory_path() / "sokketter-cli-tests-update-check.json";
+    }
 
     /**
-     * @brief login/logout success paths call device save() (and deinitialize() persists the
-     * database), which writes devices.json under storage_path(); without redirecting the whole
+     * @brief login/logout success paths save the strip, which writes devices.json under
+     * storage_path(); without redirecting the whole
      * storage tree the unit suite rewrites the developer's real application database
      * (C:\ProgramData\sokketter and its POSIX equivalents).
      * @attention the directory is made unique per process so parallel ctest runs (each discovered
@@ -61,7 +63,7 @@ namespace {
     auto default_test_storage_path() -> std::filesystem::path
     {
         return std::filesystem::temp_directory_path() /
-            ("sokketter-cli-tests-storage-" + std::to_string(current_process_id()));
+               ("sokketter-cli-tests-storage-" + std::to_string(current_process_id()));
     }
 
     class cli_test_environment final : public testing::Environment
@@ -76,8 +78,8 @@ namespace {
 
             /**
              * @attention redirect before initialize(): the load() inside initialize() then reads
-             * the throwaway database instead of the developer's, and every save() during the test
-             * (login/logout) and the deinitialize() save() in TearDown() land there too.
+             * the throwaway database instead of the developer's, and every save during the test
+             * (login/logout) lands there too.
              */
             const auto &storage_dir = default_test_storage_path();
             std::filesystem::remove_all(storage_dir);
