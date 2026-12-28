@@ -194,8 +194,8 @@ auto device_enumerator::resume() -> void
         m_search_thread_abort = false;
 
         /**
-         * @brief the search layer was stopped and started again; the run that was waiting when it
-         * stopped is recorded as finished.
+         * @brief the search layer was stopped and started again. stop() left no run waiting, so
+         * these writes are bookkeeping that nothing reads any more; they go with the counters.
          */
         m_completed_generation = m_enumeration_generation;
         m_waiting_generation = 0;

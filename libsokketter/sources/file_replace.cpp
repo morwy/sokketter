@@ -162,32 +162,36 @@ namespace {
 
 auto overwrite_file(const std::filesystem::path &path, const std::string &content) -> bool
 {
+    std::fstream file(path.string(), std::ios::in | std::ios::out | std::ios::binary);
+    if (!file.is_open())
     {
-        std::fstream file(path.string(), std::ios::in | std::ios::out | std::ios::binary);
-        if (!file.is_open())
-        {
-            SPDLOG_LOGGER_ERROR(
-                SOKKETTER_LOGGER, "Failed opening '{}' for writing!", path.string());
-            return false;
-        }
-
-        file.write(content.data(), static_cast<std::streamsize>(content.size()));
-        file.flush();
-        file.close();
-
-        if (file.fail())
-        {
-            SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "Failed writing '{}'!", path.string());
-            return false;
-        }
+        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "Failed opening '{}' for writing!", path.string());
+        return false;
     }
 
-    std::error_code error_code;
-    std::filesystem::resize_file(path, content.size(), error_code);
-    if (error_code)
+    /**
+     * @attention the file is never cut: a shorter content is padded with spaces up to the old
+     * length, so the file is valid content plus whitespace at every moment after the write, and
+     * nothing reopens the path, where the owner may have renamed a new file meanwhile.
+     */
+    file.seekg(0, std::ios::end);
+    const auto old_size = static_cast<std::streamoff>(file.tellg());
+    const auto new_size = static_cast<std::streamoff>(content.size());
+
+    file.seekp(0);
+    file.write(content.data(), static_cast<std::streamsize>(content.size()));
+    if (old_size > new_size)
     {
-        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "Failed cutting '{}' to its new length: {}.",
-            path.string(), error_code.message());
+        const std::string padding(static_cast<size_t>(old_size - new_size), ' ');
+        file.write(padding.data(), static_cast<std::streamsize>(padding.size()));
+    }
+
+    file.flush();
+    file.close();
+
+    if (file.fail())
+    {
+        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "Failed writing '{}'!", path.string());
         return false;
     }
 

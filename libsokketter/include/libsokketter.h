@@ -591,7 +591,7 @@ namespace sokketter {
          * @brief replaces name, description and socket settings, then saves once.
          * @param settings the new settings, with one entry per socket of the strip.
          * @return OK; INVALID_SOCKET, changing nothing, if the number of sockets differs from the
-         * device's; NOT_SAVED if the change took effect but could not be written yet; FORGOTTEN
+         * device's; NOT_SAVED if the change took effect but could not be written; FORGOTTEN
          * if the strip was forgotten before or during the call.
          */
         virtual auto apply(const power_strip_settings &settings) -> operation_result = 0;
@@ -600,7 +600,7 @@ namespace sokketter {
          * @brief tries the password; stores and saves it only if the device accepted it.
          * @param password the password to try.
          * @return OK; PASSWORD_REJECTED, storing nothing, if the device did not accept it;
-         * NOT_SAVED if it was accepted and stored but could not be written yet; FORGOTTEN if the
+         * NOT_SAVED if it was accepted and stored but could not be written; FORGOTTEN if the
          * strip was forgotten before or during the call; NOT_SUPPORTED for a strip that needs no
          * login; otherwise why the device could not be reached.
          */
@@ -608,7 +608,7 @@ namespace sokketter {
 
         /**
          * @brief forgets the stored password; no device I/O.
-         * @return OK; NOT_SAVED if the password was forgotten but that could not be written yet;
+         * @return OK; NOT_SAVED if the password was forgotten but that could not be written;
          * FORGOTTEN if the strip was forgotten before or during the call; NOT_SUPPORTED for a strip
          * that has no login.
          */
@@ -780,8 +780,9 @@ namespace sokketter {
     /**
      * @brief removes the power strip from the storage.
      * @param device the strip to forget.
-     * @return OK; NOT_SAVED if the storage could not be written; the strip is forgotten either
-     * way.
+     * @return OK; NOT_SAVED if the storage could not be written: the strip leaves the list of
+     * this session, but devices.json still holds it until a later change is saved. Either way, a
+     * connected strip is found again by the next search, as a new strip.
      */
     auto EXPORTED forget_device(const std::shared_ptr<sokketter::power_strip> &device)
         -> operation_result;

@@ -964,23 +964,34 @@ auto MainWindow::forget_selected_device() -> void
 
     /**
      * @brief a forget that could not be saved still removes the strip from this session's list,
-     * but devices.json still holds it and its stored password.
+     * but devices.json still holds its record. A connected strip is found again by the next
+     * search, so the warning promises nothing about the list.
      */
+    const bool has_password =
+        m_device->info().authentication != sokketter::power_strip_authentication_type::NONE;
     const auto result = sokketter::forget_device(m_device);
     if (result == sokketter::operation_result::NOT_SAVED)
     {
         SPDLOG_LOGGER_ERROR(
             APP_LOGGER, "{}: forgetting the device could not be saved.", m_device->to_string());
         warn_not_saved("Device not forgotten for good",
-            "The device is removed until the app closes, but devices.json could not be written. "
-            "It still holds the device and its stored password, and the device comes back at "
-            "the next start unless a later change is saved.");
+            has_password
+                ? "devices.json could not be written, so it still holds this device's names and "
+                  "stored password. They are removed only when a later change is saved."
+                : "devices.json could not be written, so it still holds this device's names. "
+                  "They are removed only when a later change is saved.");
     }
 }
 
 auto MainWindow::warn_not_saved(const QString &title, const QString &text) -> void
 {
-    QMessageBox::warning(this, title, text);
+    /**
+     * @brief window-modal and opened without blocking, like the other device warnings, so that a
+     * search or page change started by the same action goes on while the message is shown.
+     */
+    auto *message_box = new QMessageBox(QMessageBox::Warning, title, text, QMessageBox::Ok, this);
+    message_box->setAttribute(Qt::WA_DeleteOnClose);
+    message_box->open();
 }
 
 auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
@@ -1054,6 +1065,20 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
                     guard->configure(device->info());
                 }
 
+                /**
+                 * @attention warned before the selection check: a user who moved to another strip
+                 * while the login ran must still learn that the password is not saved, so the
+                 * dialog names the strip.
+                 */
+                if (*outcome == sokketter::operation_result::NOT_SAVED)
+                {
+                    warn_not_saved("Password not saved",
+                        QString("The device '%1' accepted the password, but it could not be saved "
+                                "to devices.json. It is used until the app closes and kept only "
+                                "if a later change is saved.")
+                            .arg(QString::fromStdString(device->info().settings.name)));
+                }
+
                 if (m_device != device)
                 {
                     return;
@@ -1069,18 +1094,6 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
                     m_ui->stackedWidget->setCurrentIndex(index);
 
                     repopulate_socket_list();
-
-                    /**
-                     * @attention the warning is a dialog: the status label is on the login page,
-                     * which is left right here.
-                     */
-                    if (*outcome == sokketter::operation_result::NOT_SAVED)
-                    {
-                        warn_not_saved("Password not saved",
-                            "The device accepted the password, but it could not be saved to "
-                            "devices.json. It is used until the app closes and kept only if a "
-                            "later change is saved.");
-                    }
                 }
                 else
                 {

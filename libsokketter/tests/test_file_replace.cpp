@@ -148,10 +148,12 @@ TEST(file_replace_test, overwrite_in_place_never_leaves_an_empty_file)
     ASSERT_TRUE(replace_file(path, "a long first content"));
 
     /**
-     * @brief shorter and longer content both end up exact: the file is cut only after writing.
+     * @brief a shorter content is padded with spaces instead of cutting the file; a longer one
+     * ends up exact.
      */
     ASSERT_TRUE(overwrite_file(path, "short"));
-    EXPECT_EQ(read_text(path), "short");
+    EXPECT_EQ(read_text(path),
+        "short" + std::string(std::string("a long first content").size() - 5, ' '));
 
     ASSERT_TRUE(overwrite_file(path, "a content longer than before"));
     EXPECT_EQ(read_text(path), "a content longer than before");
@@ -192,4 +194,20 @@ TEST(file_replace_test, a_reader_never_sees_an_in_place_write_empty)
     reader.join();
     EXPECT_TRUE(all_written);
     EXPECT_FALSE(saw_empty);
+}
+
+TEST(file_replace_test, a_shorter_in_place_write_stays_valid_json)
+{
+    test_support::storage_folder folder;
+    const auto path = folder.path() / "in-place.json";
+    const std::string longer = R"([{"id": "aa:bb", "name": "a rather long name"}])";
+    const std::string shorter = R"([{"id": "aa:bb", "name": "short"}])";
+    ASSERT_TRUE(replace_file(path, longer));
+
+    ASSERT_TRUE(overwrite_file(path, shorter));
+    EXPECT_EQ(std::filesystem::file_size(path), longer.size());
+
+    const auto parsed = nlohmann::json::parse(read_text(path), nullptr, false);
+    ASSERT_FALSE(parsed.is_discarded());
+    EXPECT_EQ(parsed[0]["name"], "short");
 }
