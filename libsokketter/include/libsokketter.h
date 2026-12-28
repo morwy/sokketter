@@ -37,8 +37,8 @@ namespace sokketter {
      * Stops the device search and the update check, releases the power strips and stops logging.
      * Nothing is saved here: every lasting change is saved when it is made, and reports
      * NOT_SAVED at once if it cannot be. A running device search ends at its next step; a
-     * kommpot search it is in cannot be cut short and is waited for, which can take as long as
-     * one network search.
+     * kommpot search or last known address probe it is in cannot be cut short and is waited
+     * for, which can take as long as one network search.
      *
      * @return true if devices.json was read, or did not exist yet, when the library was
      * initialized. False if it could not be read, so that it was left as it was and no change of
@@ -769,6 +769,10 @@ namespace sokketter {
      * disconnected). A filter that includes no device type searches nothing, but still delivers
      * the stored devices once and reports enumeration_status::COMPLETED (see status_callback for
      * when a search ends without it).
+     * @attention with LIBSOKKETTER_TEST_DEVICE_NUMBER set, no search runs: the fake strips and the
+     * statuses LOOKING_FOR_NEW_USB_DEVICES, LOOKING_FOR_NEW_ETHERNET_DEVICES and COMPLETED are
+     * delivered at once on the calling thread, whatever the filter, and also after
+     * deinitialize().
      */
     auto EXPORTED start_device_search(
         const device_filter &filter, device_callback device_cb, status_callback status_cb) -> void;

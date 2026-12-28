@@ -226,12 +226,24 @@ auto sokketter::start_device_search(
     {
         auto devices = test_devices::create(*requested_number);
 
-        status_cb(enumeration_status::LOOKING_FOR_NEW_USB_DEVICES);
-        status_cb(enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
+        /**
+         * @brief either callback may be empty, as on the real search.
+         */
+        if (status_cb)
+        {
+            status_cb(enumeration_status::LOOKING_FOR_NEW_USB_DEVICES);
+            status_cb(enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
+        }
 
-        device_cb(devices);
+        if (device_cb)
+        {
+            device_cb(devices);
+        }
 
-        status_cb(enumeration_status::COMPLETED);
+        if (status_cb)
+        {
+            status_cb(enumeration_status::COMPLETED);
+        }
 
         return;
     }

@@ -389,3 +389,24 @@ TEST_F(device_test, a_search_asks_only_for_the_allowed_models)
     EXPECT_EQ(lan->port, 80);
     EXPECT_EQ(lan->mac, "88:B6:27:*");
 }
+
+TEST(test_device_search, empty_callbacks_are_allowed)
+{
+    /**
+     * @brief with fake devices the search reports at once on this thread; like the real search, it
+     * must accept callbacks that are empty.
+     */
+    test_support::set_env("LIBSOKKETTER_TEST_DEVICE_NUMBER", "2");
+    EXPECT_NO_THROW(sokketter::start_device_search({}, nullptr, nullptr));
+
+    std::size_t delivered = 0;
+    EXPECT_NO_THROW(sokketter::start_device_search(
+        {},
+        [&delivered](std::vector<std::shared_ptr<sokketter::power_strip>> &devices) {
+            delivered = devices.size();
+        },
+        nullptr));
+    test_support::unset_env("LIBSOKKETTER_TEST_DEVICE_NUMBER");
+
+    EXPECT_EQ(delivered, 2U);
+}

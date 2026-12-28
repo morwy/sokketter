@@ -225,10 +225,11 @@ private:
      * returns.
      *
      * Stop rules for every step: a stop is checked before each status report, again before the
-     * search or probe that status announces (both through report_unless_stopped()), and after
-     * each search. It is never checked between the probe and its save, nor between a detach or
-     * an integration and the list that reports it. A stop ends the enumeration at the next check;
-     * a search already running is waited for, since kommpot cannot cut it short.
+     * search or probe that status announces (both through report_unless_stopped()), after each
+     * search and after the probe's save. It is never checked between the probe and its save, nor
+     * between a detach or an integration and the list that reports it. A stop ends the
+     * enumeration at the next check; a search or probe already running is waited for, since
+     * neither can be cut short.
      * @param request the request (filter plus run callbacks) to execute.
      */
     auto run_enumeration(const std::shared_ptr<const enumeration_request> &request) -> void;

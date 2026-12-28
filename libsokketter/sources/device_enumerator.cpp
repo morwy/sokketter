@@ -135,9 +135,8 @@ device_enumerator::~device_enumerator()
 auto device_enumerator::stop() -> void
 {
     /**
-     * @brief from now on no request is queued or started. A running search ends at its next step:
-     * a kommpot search already running is waited for and its devices are dropped, and nothing is
-     * delivered after the step it is in.
+     * @brief from now on no request is queued or started; a running enumeration ends as
+     * run_enumeration() describes.
      */
     {
         const std::lock_guard<std::mutex> pending_lock(m_enumeration_pending_mutex);
