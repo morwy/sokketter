@@ -456,6 +456,16 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
 
     if (request->filter.usb)
     {
+        /**
+         * @brief stop() was called before the search: neither its status is reported nor the
+         * search started, since a kommpot search cannot be cut short and stop() would have to
+         * wait for all of it. The same holds for every step below that starts with a check.
+         */
+        if (is_stopped())
+        {
+            return;
+        }
+
         if (request->status_cb)
         {
             request->status_cb(sokketter::enumeration_status::LOOKING_FOR_NEW_USB_DEVICES);
@@ -465,15 +475,6 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
         usb_filter.ethernet = false;
 
         const auto supported_usb_devices = power_strip_models::search_identifications(usb_filter);
-
-        /**
-         * @brief stop() was called before the search: it is not started, since a kommpot search
-         * cannot be cut short and stop() would have to wait for all of it.
-         */
-        if (is_stopped())
-        {
-            return;
-        }
 
         const auto usb_devices = m_search.find(supported_usb_devices);
 
@@ -491,6 +492,11 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
 
     if (request->filter.ethernet)
     {
+        if (is_stopped())
+        {
+            return;
+        }
+
         /**
          * @brief report that the enumeration started before the (potentially slow) last known
          * address probe, so that the caller shows feedback immediately instead of only after
@@ -513,11 +519,6 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
          * the database mutex, instead of holding that mutex across the (multi-second) probe
          * and stalling concurrent lookups.
          */
-        if (is_stopped())
-        {
-            return;
-        }
-
         const auto database_snapshot = m_registry.snapshot();
 
         /**
@@ -559,14 +560,14 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
         SPDLOG_LOGGER_DEBUG(
             SOKKETTER_LOGGER, "Supported devices: {}.", supported_eth_devices.size());
 
-        if (request->status_cb)
-        {
-            request->status_cb(sokketter::enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
-        }
-
         if (is_stopped())
         {
             return;
+        }
+
+        if (request->status_cb)
+        {
+            request->status_cb(sokketter::enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
         }
 
         const auto eth_devices = m_search.find(supported_eth_devices);
@@ -603,10 +604,9 @@ auto device_enumerator::new_devices_received(
 
     /**
      * @brief this runs on the search thread or on run()'s caller and performs the blocking device
-     * I/O (creating
-     * the fresh devices and reattaching the stored ones) before the database mutex is taken, so
-     * that concurrent lookups never queue behind it; the integration under the mutex below only
-     * appends the new devices, sorts the database and saves it at most once per run.
+     * I/O (creating the fresh devices and reattaching the stored ones) before the database mutex
+     * is taken, so that concurrent lookups never queue behind it; the integration under the mutex
+     * below only appends the new devices, sorts the database and saves it at most once per run.
      */
     device_registry::strips new_devices;
     const bool needs_save = create_and_reattach(communications, handled_ids, new_devices);

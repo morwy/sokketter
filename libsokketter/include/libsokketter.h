@@ -749,7 +749,9 @@ namespace sokketter {
     /**
      * @brief type alias for the status callback function.
      *
-     * Receives every status an enumeration reports, ending with enumeration_status::COMPLETED.
+     * Receives every status an enumeration reports, ending with enumeration_status::COMPLETED,
+     * unless a later request replaced it before it started or deinitialize() stopped it: then
+     * no further status is reported.
      *
      * @attention invoked on an enumeration thread.
      */

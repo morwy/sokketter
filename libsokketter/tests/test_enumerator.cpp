@@ -258,3 +258,39 @@ TEST_F(enumerator_test, a_search_stopped_during_the_probe_runs_no_network_search
     EXPECT_FALSE(looked_for_new);
     EXPECT_FALSE(completed);
 }
+
+TEST_F(enumerator_test, a_search_stopped_during_its_last_delivery_reports_no_completed)
+{
+    device_enumerator enumerator(search, registry);
+
+    /**
+     * @brief the registry starts empty, so the first list with a strip is the delivery after the
+     * network search, the search's last step before COMPLETED.
+     */
+    test_support::signal delivering;
+    test_support::signal release;
+    std::atomic_bool completed = false;
+    enumerator.start(
+        ethernet_only(),
+        [&delivering, &release](std::vector<std::shared_ptr<sokketter::power_strip>> &devices) {
+            if (!devices.empty())
+            {
+                delivering.raise();
+                (void)release.wait();
+            }
+        },
+        [&completed](sokketter::enumeration_status status) {
+            if (status == sokketter::enumeration_status::COMPLETED)
+            {
+                completed = true;
+            }
+        });
+    ASSERT_TRUE(delivering.wait());
+
+    auto stopping = std::async(std::launch::async, [&]() { enumerator.stop(); });
+    EXPECT_EQ(stopping.wait_for(100ms), std::future_status::timeout);
+    release.raise();
+    ASSERT_EQ(stopping.wait_for(5s), std::future_status::ready);
+
+    EXPECT_FALSE(completed);
+}

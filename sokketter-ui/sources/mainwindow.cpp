@@ -967,21 +967,15 @@ auto MainWindow::forget_selected_device() -> void
      * but devices.json still holds its record. A connected strip is found again by the next
      * search, so the warning promises nothing about the list.
      */
-    const auto info = m_device->info();
-    const bool has_password =
-        info.authentication == sokketter::power_strip_authentication_type::PASSWORD_ONLY &&
-        info.has_valid_credentials;
     const auto result = sokketter::forget_device(m_device);
     if (result == sokketter::operation_result::NOT_SAVED)
     {
         SPDLOG_LOGGER_ERROR(
             APP_LOGGER, "{}: forgetting the device could not be saved.", m_device->to_string());
         warn_not_saved("Device not forgotten for good",
-            has_password
-                ? "devices.json could not be written, so it still holds this device's names and "
-                  "stored password. They are removed only when a later change is saved."
-                : "devices.json could not be written, so it still holds this device's names. "
-                  "They are removed only when a later change is saved.");
+            "devices.json could not be written, so it still holds what was last saved for this "
+            "device, including any stored password. It is removed only when a later change is "
+            "saved.");
     }
 }
 

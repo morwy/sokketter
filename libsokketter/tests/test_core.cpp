@@ -9,8 +9,10 @@
 #include <sokketter_core.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <thread>
@@ -1006,4 +1008,39 @@ TEST(device_filter_test, fake_strips_are_always_included)
     EXPECT_FALSE(filter.includes(sokketter::device_bus::USB));
     EXPECT_FALSE(filter.includes(sokketter::device_bus::ETHERNET));
     EXPECT_TRUE(filter.includes(sokketter::device_bus::TEST));
+}
+
+TEST_F(core_test, a_search_stopped_during_the_probe_keeps_the_addresses_it_found)
+{
+    using namespace std::chrono_literals;
+
+    auto host = add_lan(LAN_ID, "192.168.1.20");
+    auto other_host = add_lan(OTHER_LAN_ID, "192.168.1.30");
+    start_core();
+    ASSERT_EQ(core->enumerator().run(ethernet_only()).size(), 2U);
+
+    /**
+     * @brief the two strips swap addresses, so the probe finds each at the other's address and
+     * has new addresses to save.
+     */
+    host->set_address("192.168.1.30");
+    other_host->set_address("192.168.1.20");
+
+    search.hold_blocking(true);
+    core->enumerator().start(ethernet_only(), nullptr, nullptr);
+    while (search.blocking_waiting == 0)
+    {
+        std::this_thread::sleep_for(1ms);
+    }
+
+    /**
+     * @brief stopped during the probe: the search ends after it, but the probe's save is kept.
+     */
+    auto stopping = std::async(std::launch::async, [this]() { core->enumerator().stop(); });
+    EXPECT_EQ(stopping.wait_for(100ms), std::future_status::timeout);
+    search.hold_blocking(false);
+    ASSERT_EQ(stopping.wait_for(5s), std::future_status::ready);
+
+    EXPECT_EQ(stored_entry(LAN_ID).value("address", ""), "192.168.1.30");
+    EXPECT_EQ(stored_entry(OTHER_LAN_ID).value("address", ""), "192.168.1.20");
 }

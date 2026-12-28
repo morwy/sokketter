@@ -68,7 +68,8 @@ public:
      * blocking or not, wins.
      * @param filter the buses to search; stored strips of the other buses are detached.
      * @param device_cb receives the whole list of known strips each time it changed.
-     * @param status_cb receives the progress of the search, ending with COMPLETED.
+     * @param status_cb receives the progress of the search, ending with COMPLETED unless a later
+     * request replaced it before it started or stop() ended it.
      */
     auto start(const sokketter::device_filter &filter, sokketter::device_callback device_cb,
         sokketter::status_callback status_cb) -> void;
