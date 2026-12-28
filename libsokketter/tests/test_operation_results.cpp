@@ -9,6 +9,8 @@
 #include <devices/power_strip_models.h>
 #include <devices/test_device.h>
 
+#include <set>
+#include <string>
 #include <type_traits>
 
 namespace {
@@ -289,6 +291,49 @@ TEST(operation_result_test, a_login_that_cannot_be_saved_reports_not_saved)
     EXPECT_EQ(strip.log_in(host->password), operation_result::NOT_SAVED);
     EXPECT_TRUE(strip.info().has_valid_credentials);
     EXPECT_EQ(strip.log_out(), operation_result::NOT_SAVED);
+}
+
+TEST(operation_result_test, a_stored_authentication_type_never_overrides_the_model)
+{
+    auto host = std::make_shared<fakes::lan_host>();
+    energenie_lan_strip strip(model_of("ENERGENIE-EG-PMXX-LAN"), []() { return true; });
+
+    stored_power_strip record;
+    record.id = "aa:bb:cc:dd:ee:ff";
+    record.authentication = sokketter::power_strip_authentication_type::NONE;
+    strip.restore(record);
+    ASSERT_TRUE(strip.initialize(fakes::make_lan_communication(host, host->current_address())));
+
+    EXPECT_EQ(
+        strip.info().authentication, sokketter::power_strip_authentication_type::PASSWORD_ONLY);
+    EXPECT_EQ(strip.log_in(host->password), operation_result::OK);
+    EXPECT_EQ(strip.power(0, true), operation_result::OK);
+    EXPECT_EQ(
+        strip.record().authentication, sokketter::power_strip_authentication_type::PASSWORD_ONLY);
+}
+
+TEST(operation_result_test, every_result_has_its_own_text)
+{
+    std::set<std::string> texts;
+    for (uint8_t value = 0; value <= static_cast<uint8_t>(operation_result::FORGOTTEN); ++value)
+    {
+        const auto text =
+            sokketter::operation_result_to_string(static_cast<operation_result>(value));
+        EXPECT_FALSE(text.empty());
+        EXPECT_NE(text, "unknown result");
+        texts.insert(text);
+    }
+    EXPECT_EQ(texts.size(), static_cast<size_t>(operation_result::FORGOTTEN) + 1);
+}
+
+TEST(operation_result_test, only_ok_and_not_saved_succeeded)
+{
+    for (uint8_t value = 0; value <= static_cast<uint8_t>(operation_result::FORGOTTEN); ++value)
+    {
+        const auto result = static_cast<operation_result>(value);
+        EXPECT_EQ(sokketter::succeeded(result),
+            result == operation_result::OK || result == operation_result::NOT_SAVED);
+    }
 }
 
 TEST(operation_result_test, usb_strip_has_no_login_to_change)

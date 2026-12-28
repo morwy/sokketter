@@ -80,10 +80,20 @@ public:
         sokketter::status_callback status_cb) -> void;
 
     /**
-     * @brief drops a waiting request, ends the wait for kommpot, and joins the search thread.
-     * start() works again afterwards.
+     * @brief stops for good: drops a waiting request, ends the wait for kommpot, joins the search
+     * thread, then waits for a running run() and for callbacks still running on kommpot's thread.
+     * Afterwards start() and run() search nothing until resume() is called, and callbacks that
+     * kommpot still delivers are dropped.
+     * @attention must not be called from a search callback, which stop() would wait for.
      */
     auto stop() -> void;
+
+    /**
+     * @brief lets start() and run() search again after stop().
+     * @attention only once the device search is started again, so that no search reaches a
+     * search layer that is torn down.
+     */
+    auto resume() -> void;
 
 private:
     /**
@@ -174,9 +184,20 @@ private:
     bool m_blocking_run = false;
 
     /**
-     * @brief signalled whenever a search ends, so that a waiting run() can start.
+     * @brief signalled whenever a search or a callback ends, so that a waiting run() can start
+     * and stop() can return.
      */
     std::condition_variable m_search_idle_cv;
+
+    /**
+     * @brief set by stop(), cleared by resume(); guarded by m_enumeration_pending_mutex.
+     */
+    bool m_is_stopped = false;
+
+    /**
+     * @brief the callbacks running on kommpot's thread; guarded by m_enumeration_pending_mutex.
+     */
+    int m_active_callbacks = 0;
 
     /**
      * @brief guards the generations and the wait on m_enumeration_completion_cv.
@@ -205,8 +226,16 @@ private:
 
     /**
      * @brief the generation of the latest run whose search reported COMPLETED.
+     * @attention kommpot runs one search at a time and ignores a new one meanwhile, so a search
+     * of kommpot is still running while this is behind m_enumeration_generation.
      */
     uint64_t m_completed_generation = 0;
+
+    /**
+     * @brief the generation whose completion the search thread waits for; 0 while it waits for
+     * none. Found devices of any other generation belong to an abandoned search and are dropped.
+     */
+    uint64_t m_waiting_generation = 0;
 
     /**
      * @brief set by stop() to make the search thread give up waiting for a kommpot
@@ -221,6 +250,65 @@ private:
      */
     auto run_blocking(const sokketter::device_filter &filter)
         -> std::vector<std::shared_ptr<sokketter::power_strip>>;
+
+    /**
+     * @brief counts a callback on kommpot's thread for as long as it lives; see enter_callback().
+     */
+    class callback_scope
+    {
+    public:
+        /**
+         * @brief enters the callback.
+         * @param enumerator the enumerator the callback belongs to.
+         */
+        explicit callback_scope(device_enumerator &enumerator);
+
+        /**
+         * @brief leaves the callback, if it was entered.
+         */
+        ~callback_scope();
+
+        /**
+         * @brief not copyable: the callback is left once.
+         */
+        callback_scope(const callback_scope &) = delete;
+
+        /**
+         * @brief not copyable: the callback is left once.
+         */
+        auto operator=(const callback_scope &) -> callback_scope & = delete;
+
+    private:
+        /**
+         * @brief the enumerator the callback belongs to.
+         */
+        device_enumerator &m_enumerator;
+
+    public:
+        /**
+         * @brief whether the callback may run; false once the enumerator is stopped.
+         */
+        const bool entered;
+    };
+
+    /**
+     * @brief counts a callback on kommpot's thread as running, unless the enumerator is stopped.
+     * @return true if the callback may run; it must then call leave_callback() when it ends.
+     */
+    auto enter_callback() -> bool;
+
+    /**
+     * @brief ends a callback counted by enter_callback().
+     */
+    auto leave_callback() -> void;
+
+    /**
+     * @brief waits until kommpot finished the searches of earlier runs, as it ignores a new one
+     * while one is running.
+     * @return true if none is running; false if one still runs after the completion timeout, or
+     * stop() was called.
+     */
+    auto wait_for_earlier_searches() -> bool;
 
     /**
      * @brief ends the blocking search of run(), and starts a background search that was requested

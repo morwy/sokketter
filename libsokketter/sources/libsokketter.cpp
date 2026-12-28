@@ -57,7 +57,6 @@ auto sokketter::logs_path() -> std::filesystem::path
     return storage_path() / "logs";
 }
 
-
 sokketter::version_information::version_information(const uint8_t major, const uint8_t minor,
     const uint8_t micro, const uint8_t nano, std::string git_hash)
     : m_major(major)
@@ -117,6 +116,35 @@ auto sokketter::check_for_update_async() -> void
 auto sokketter::last_update_check_status() -> update_check_status
 {
     return sokketter_core::instance().updates().last_status();
+}
+
+auto sokketter::operation_result_to_string(operation_result result) -> std::string
+{
+    switch (result)
+    {
+    case operation_result::OK:
+        return "done";
+    case operation_result::NOT_CONNECTED:
+        return "the device is not connected";
+    case operation_result::UNREACHABLE:
+        return "the device could not be reached";
+    case operation_result::TRANSFER_FAILED:
+        return "the device did not answer correctly";
+    case operation_result::PASSWORD_MISSING:
+        return "the device needs a password, but none is stored";
+    case operation_result::PASSWORD_REJECTED:
+        return "the device did not accept the password";
+    case operation_result::INVALID_SOCKET:
+        return "the device has no such socket";
+    case operation_result::NOT_SUPPORTED:
+        return "the device does not support this";
+    case operation_result::NOT_SAVED:
+        return "done, but the change could not be saved";
+    case operation_result::FORGOTTEN:
+        return "the device was removed from the device list";
+    }
+
+    return "unknown result";
 }
 
 auto sokketter::power_strip_authentication_type_to_string(

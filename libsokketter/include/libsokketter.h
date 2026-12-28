@@ -34,8 +34,11 @@ namespace sokketter {
      * Stops the device search and the update check, saves the stored power strips and stops
      * logging.
      *
-     * @return true in case of success, false in case of any failure.
-     * @attention This function should be called after all other functions of the library.
+     * @return true if the stored power strips were saved; false if they could not be written, or
+     * devices.json could not be read in this session, so that it was left as it was.
+     * @attention This function should be called after all other functions of the library, and
+     * never from a search callback, which it waits for.
+     * @attention strips an application still holds report FORGOTTEN afterwards.
      * @attention initialize() and deinitialize() must not run while other threads call the
      * library; every other function may be called from any thread.
      */
@@ -360,8 +363,32 @@ namespace sokketter {
         /**
          * @brief the change took effect, but could not be written to the storage.
          */
-        NOT_SAVED = 8
+        NOT_SAVED = 8,
+
+        /**
+         * @brief nothing was done: the strip was forgotten with forget_device(), or the library
+         * was deinitialized. A strip found again by devices() or device() works again.
+         */
+        FORGOTTEN = 9
     };
+
+    /**
+     * @brief describes an operation's outcome in words an application can show to its user.
+     * @param result the outcome.
+     * @return one sentence without a final period, e.g. "the device did not accept the password".
+     */
+    auto EXPORTED operation_result_to_string(operation_result result) -> std::string;
+
+    /**
+     * @brief tells whether an operation took effect.
+     * @param result the outcome.
+     * @return true for OK and for NOT_SAVED, whose change took effect but was not written to the
+     * storage; false otherwise.
+     */
+    [[nodiscard]] constexpr auto succeeded(operation_result result) noexcept -> bool
+    {
+        return result == operation_result::OK || result == operation_result::NOT_SAVED;
+    }
 
     /**
      * @brief the outcome of reading a socket's state.
@@ -507,6 +534,8 @@ namespace sokketter {
      * @attention every member may be called from any thread. The operations block on device I/O;
      * info() and is_connected() never do.
      * @attention sockets are counted from 0, as in info().settings.sockets.
+     * @attention once the strip is forgotten, or the library is deinitialized, every operation
+     * returns FORGOTTEN and the strip is disconnected; info() still describes it.
      */
     class EXPORTED power_strip
     {

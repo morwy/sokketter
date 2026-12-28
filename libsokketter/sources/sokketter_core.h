@@ -78,9 +78,9 @@ public:
     auto initialize() -> bool;
 
     /**
-     * @brief stops the update check, the enumerator and the device search, saves the registry
-     * and stops logging.
-     * @return true.
+     * @brief stops the update check and the enumerator, saves and closes the registry, stops the
+     * device search and logging, in this order.
+     * @return true if the registry was saved.
      */
     auto deinitialize() -> bool;
 

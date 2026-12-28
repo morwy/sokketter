@@ -66,8 +66,10 @@ namespace {
     {
         const auto first = std::find_if_not(token.begin(), token.end(),
             [](unsigned char character) { return std::isspace(character) != 0; });
-        const auto last = std::find_if_not(token.rbegin(), token.rend(),
-            [](unsigned char character) { return std::isspace(character) != 0; }).base();
+        const auto last =
+            std::find_if_not(token.rbegin(), token.rend(), [](unsigned char character) {
+                return std::isspace(character) != 0;
+            }).base();
 
         /**
          * @attention an all-whitespace token leaves first at end() and last at begin(), i.e. a
@@ -98,10 +100,8 @@ namespace {
         {
             token = trim_option_token(token);
 
-            std::transform(
-                token.begin(), token.end(), token.begin(), [](unsigned char character) {
-                    return static_cast<char>(std::tolower(character));
-                });
+            std::transform(token.begin(), token.end(), token.begin(),
+                [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
 
             if (token.empty())
             {
@@ -165,9 +165,8 @@ namespace {
             return false;
         }
 
-        std::transform(token.begin(), token.end(), token.begin(), [](unsigned char character) {
-            return static_cast<char>(std::tolower(character));
-        });
+        std::transform(token.begin(), token.end(), token.begin(),
+            [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
 
         if (token == "password")
         {
@@ -204,8 +203,7 @@ namespace {
     auto add_device_options(CLI::App &command, size_t &device_index, std::string &device_serial)
         -> device_access_options
     {
-        auto device_group =
-            command.add_option_group("--device-at-index or --device-with-serial");
+        auto device_group = command.add_option_group("--device-at-index or --device-with-serial");
 
         auto option_device_index = device_group->add_option("--device-at-index,-i", device_index);
         auto option_device_serial =
@@ -258,8 +256,8 @@ namespace {
      * @attention returns false when the value is malformed; parse_device_types reports the
      * diagnostic.
      */
-    auto apply_device_type_selection(const CLI::Option *types_option,
-        const std::string &raw_value, sokketter::device_filter &filter) -> bool
+    auto apply_device_type_selection(const CLI::Option *types_option, const std::string &raw_value,
+        sokketter::device_filter &filter) -> bool
     {
         if (types_option->count() == 0)
         {
@@ -344,9 +342,8 @@ namespace {
         if (device == nullptr)
         {
             std::cerr << "No device was found for "
-                      << (options.index->count() > 0
-                                 ? "index " + std::to_string(device_index) + "."
-                                 : "serial \"" + device_serial + "\".")
+                      << (options.index->count() > 0 ? "index " + std::to_string(device_index) + "."
+                                                     : "serial \"" + device_serial + "\".")
                       << std::endl;
         }
 
@@ -632,9 +629,10 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             return EXIT_FAILURE;
         }
 
-        const auto device = resolve_device(power_device_options, device_index, device_serial,
-            filter, option_power_device_types->count() > 0 ? restrict_selection::yes
-                                                            : restrict_selection::no);
+        const auto device =
+            resolve_device(power_device_options, device_index, device_serial, filter,
+                option_power_device_types->count() > 0 ? restrict_selection::yes
+                                                       : restrict_selection::no);
 
         if (device == nullptr)
         {
@@ -664,11 +662,11 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
                                     : subcommand_power_on->parsed()   ? power_action::on
                                     : subcommand_power_off->parsed()  ? power_action::off
                                     : subcommand_power_toggle->parsed()
-                                                                      ? power_action::toggle
-                                    : /* require_subcommand(1, 1) guarantees exactly one action is
-                                          parsed; a new action subcommand must be added to this
-                                          chain. */
-                                      power_action::toggle;
+                                        ? power_action::toggle
+                                        : /* require_subcommand(1, 1) guarantees exactly one action
+                                             is parsed; a new action subcommand must be added to
+                                             this chain. */
+                                        power_action::toggle;
 
         /**
          * @attention apply the requested power action to a single socket, printing the
@@ -689,10 +687,12 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
                 /**
                  * @attention a failed read must not be reported as "off": the socket may be on.
                  */
-                const auto state = device->power_state(socket).is_on;
+                const auto reading = device->power_state(socket);
+                const auto &state = reading.is_on;
                 if (!state.has_value())
                 {
-                    std::cerr << "  Socket " << display_index << ": failed to read the status."
+                    std::cerr << "  Socket " << display_index << ": failed to read the status: "
+                              << sokketter::operation_result_to_string(reading.result) << "."
                               << std::endl;
                     return false;
                 }
@@ -703,10 +703,11 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             }
 
             case power_action::on: {
-                if (device->power(socket, true) != sokketter::operation_result::OK)
+                const auto result = device->power(socket, true);
+                if (!sokketter::succeeded(result))
                 {
-                    std::cerr << "  Socket " << display_index << ": failed to turn on."
-                              << std::endl;
+                    std::cerr << "  Socket " << display_index << ": failed to turn on: "
+                              << sokketter::operation_result_to_string(result) << "." << std::endl;
                     return false;
                 }
                 std::cout << "  Socket " << display_index << ": turned on." << std::endl;
@@ -714,10 +715,11 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             }
 
             case power_action::off: {
-                if (device->power(socket, false) != sokketter::operation_result::OK)
+                const auto result = device->power(socket, false);
+                if (!sokketter::succeeded(result))
                 {
-                    std::cerr << "  Socket " << display_index << ": failed to turn off."
-                              << std::endl;
+                    std::cerr << "  Socket " << display_index << ": failed to turn off: "
+                              << sokketter::operation_result_to_string(result) << "." << std::endl;
                     return false;
                 }
                 std::cout << "  Socket " << display_index << ": turned off." << std::endl;
@@ -725,9 +727,11 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             }
 
             case power_action::toggle: {
-                if (device->toggle(socket) != sokketter::operation_result::OK)
+                const auto result = device->toggle(socket);
+                if (!sokketter::succeeded(result))
                 {
-                    std::cerr << "  Socket " << display_index << ": failed to toggle." << std::endl;
+                    std::cerr << "  Socket " << display_index << ": failed to toggle: "
+                              << sokketter::operation_result_to_string(result) << "." << std::endl;
                     return false;
                 }
                 std::cout << "  Socket " << display_index << ": toggled." << std::endl;
@@ -849,9 +853,10 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             return EXIT_FAILURE;
         }
 
-        const auto device = resolve_device(login_device_options, device_index, device_serial,
-            filter, option_login_device_types->count() > 0 ? restrict_selection::yes
-                                                            : restrict_selection::no);
+        const auto device =
+            resolve_device(login_device_options, device_index, device_serial, filter,
+                option_login_device_types->count() > 0 ? restrict_selection::yes
+                                                       : restrict_selection::no);
 
         if (device == nullptr)
         {
@@ -890,10 +895,10 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
          * saved is reported as a success, as before.
          */
         const auto result = device->log_in(authentication_password);
-        if (result != sokketter::operation_result::OK &&
-            result != sokketter::operation_result::NOT_SAVED)
+        if (!sokketter::succeeded(result))
         {
-            std::cerr << "Authentication failed: the device rejected the credentials." << std::endl;
+            std::cerr << "Authentication failed: " << sokketter::operation_result_to_string(result)
+                      << "." << std::endl;
             return EXIT_FAILURE;
         }
 
@@ -923,9 +928,10 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
             return EXIT_FAILURE;
         }
 
-        const auto device = resolve_device(logout_device_options, device_index, device_serial,
-            filter, option_logout_device_types->count() > 0 ? restrict_selection::yes
-                                                             : restrict_selection::no);
+        const auto device =
+            resolve_device(logout_device_options, device_index, device_serial, filter,
+                option_logout_device_types->count() > 0 ? restrict_selection::yes
+                                                        : restrict_selection::no);
 
         if (device == nullptr)
         {

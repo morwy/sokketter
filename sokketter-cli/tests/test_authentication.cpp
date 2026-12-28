@@ -100,8 +100,8 @@ TEST(cli_authentication_tests, login_without_device_group)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -120,8 +120,8 @@ TEST(cli_authentication_tests, logout_without_device_group)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -143,8 +143,8 @@ TEST(cli_authentication_tests, login_with_both_access_flags_is_rejected)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -164,16 +164,16 @@ TEST(cli_authentication_tests, login_without_authentication_type)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
 
     ASSERT_EQ(return_code, EXIT_FAILURE);
     ASSERT_EQ(out, "");
-    ASSERT_EQ(err, "The --authentication-type option is required for the login subcommand."
-                       + authentication_type_error_suffix() + "\n");
+    ASSERT_EQ(err, "The --authentication-type option is required for the login subcommand." +
+                       authentication_type_error_suffix() + "\n");
 }
 
 TEST(cli_authentication_tests, login_with_unknown_authentication_type)
@@ -186,8 +186,8 @@ TEST(cli_authentication_tests, login_with_unknown_authentication_type)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -209,8 +209,8 @@ TEST(cli_authentication_tests, login_password_type_without_password_option)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -236,8 +236,8 @@ TEST(cli_authentication_tests, login_on_device_without_authentication_is_rejecte
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -253,14 +253,14 @@ TEST(cli_authentication_tests, logout_on_device_without_authentication_is_reject
     // MAN-CLI-37
     const fake_authentication_scope scope("1", nullptr);
 
-    std::vector<char *> args = {(char *)"sokketter-cli", (char *)"logout",
-        (char *)"--device-at-index", (char *)"1"};
+    std::vector<char *> args = {
+        (char *)"sokketter-cli", (char *)"logout", (char *)"--device-at-index", (char *)"1"};
 
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -288,15 +288,15 @@ TEST(cli_authentication_tests, login_with_wrong_password_fails)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
 
     ASSERT_EQ(return_code, EXIT_FAILURE);
     ASSERT_EQ(out, expected_device_header(device));
-    ASSERT_EQ(err, "Authentication failed: the device rejected the credentials.\n");
+    ASSERT_EQ(err, "Authentication failed: the device did not accept the password.\n");
 
     /**
      * @attention the rejected secret must not remain in the device configuration: this is the
@@ -328,8 +328,8 @@ TEST(cli_authentication_tests, login_with_correct_password_succeeds)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -358,8 +358,8 @@ TEST(cli_authentication_tests, login_via_serial_succeeds)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -379,14 +379,14 @@ TEST(cli_authentication_tests, logout_on_device_without_stored_credentials_is_re
     // MAN-CLI-41
     const fake_authentication_scope scope("1", "secret");
 
-    std::vector<char *> args = {(char *)"sokketter-cli", (char *)"logout",
-        (char *)"--device-at-index", (char *)"1"};
+    std::vector<char *> args = {
+        (char *)"sokketter-cli", (char *)"logout", (char *)"--device-at-index", (char *)"1"};
 
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -434,8 +434,8 @@ TEST(cli_authentication_tests, power_status_without_stored_credentials_fails)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -448,9 +448,10 @@ TEST(cli_authentication_tests, power_status_without_stored_credentials_fails)
     ASSERT_THAT(out, StartsWith(expected_device_header(device)));
     ASSERT_THAT(out, Not(HasSubstr("status:")));
     for (const auto *socket_line :
-        {"  Socket 1: failed to read the status.\n", "  Socket 2: failed to read the status.\n",
-            "  Socket 3: failed to read the status.\n",
-            "  Socket 4: failed to read the status.\n"})
+        {"  Socket 1: failed to read the status: the device did not accept the password.\n",
+            "  Socket 2: failed to read the status: the device did not accept the password.\n",
+            "  Socket 3: failed to read the status: the device did not accept the password.\n",
+            "  Socket 4: failed to read the status: the device did not accept the password.\n"})
     {
         ASSERT_THAT(err, HasSubstr(socket_line));
     }
@@ -476,8 +477,8 @@ TEST(cli_authentication_tests, power_toggle_without_readable_state_fails)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -485,7 +486,8 @@ TEST(cli_authentication_tests, power_toggle_without_readable_state_fails)
     ASSERT_EQ(return_code, EXIT_FAILURE);
     ASSERT_THAT(out, StartsWith(expected_device_header(device)));
     ASSERT_THAT(out, Not(HasSubstr("toggled.")));
-    ASSERT_THAT(err, HasSubstr("  Socket 1: failed to toggle.\n"));
+    ASSERT_THAT(
+        err, HasSubstr("  Socket 1: failed to toggle: the device did not accept the password.\n"));
 }
 
 TEST(cli_authentication_tests, login_help_takes_precedence)
@@ -496,8 +498,8 @@ TEST(cli_authentication_tests, login_help_takes_precedence)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -515,8 +517,8 @@ TEST(cli_authentication_tests, logout_help_takes_precedence)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -538,14 +540,14 @@ TEST(cli_authentication_tests, login_windows_style_underscored_options)
     }
 
     std::vector<char *> args = {(char *)"sokketter-cli", (char *)"login",
-        (char *)"/device_at_index", (char *)"1", (char *)"/authentication_type",
-        (char *)"PASSWORD", (char *)"/password", (char *)"secret"};
+        (char *)"/device_at_index", (char *)"1", (char *)"/authentication_type", (char *)"PASSWORD",
+        (char *)"/password", (char *)"secret"};
 
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -564,8 +566,8 @@ TEST(cli_authentication_tests, logout_does_not_accept_authentication_options)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -586,8 +588,8 @@ TEST(cli_authentication_tests, login_and_list_together_is_rejected)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();
@@ -606,8 +608,8 @@ TEST(cli_authentication_tests, power_with_login_subcommand_is_rejected)
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
 
-    const auto &return_code = cli_parser::parse_and_process(
-        static_cast<int>(args.size()), args.data());
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
 
     const auto &out = testing::internal::GetCapturedStdout();
     const auto &err = testing::internal::GetCapturedStderr();

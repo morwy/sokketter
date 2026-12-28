@@ -11,9 +11,19 @@ auto device_registry::open() -> bool
 {
     const auto records = database_storage::load();
 
+    strips previous;
+    connections closed;
     const std::lock_guard<std::mutex> lock(m_mutex);
 
-    m_strips.clear();
+    /**
+     * @attention strips of an earlier session are retired, as close() does, in case the registry
+     * is opened again without being closed.
+     */
+    previous.swap(m_strips);
+    for (const auto &strip : previous)
+    {
+        closed.push_back(strip->retire());
+    }
 
     if (!records.has_value())
     {
@@ -52,6 +62,7 @@ auto device_registry::close() -> bool
      * connections never runs under the list's mutex.
      */
     strips released;
+    connections closed;
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -61,6 +72,15 @@ auto device_registry::close() -> bool
 
         released.swap(m_strips);
         m_is_open = false;
+
+        /**
+         * @attention an application may still hold the strips: retired, they report FORGOTTEN
+         * instead of saving into a registry that no longer lists them.
+         */
+        for (const auto &strip : released)
+        {
+            closed.push_back(strip->retire());
+        }
     }
 
     return records.has_value() && database_storage::save(*records);
@@ -113,14 +133,19 @@ auto device_registry::find(const std::string &id) const -> std::shared_ptr<power
 
 auto device_registry::forget(const std::shared_ptr<sokketter::power_strip> &device) -> bool
 {
+    connections closed;
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
 
-        m_strips.erase(std::remove_if(m_strips.begin(), m_strips.end(),
-                           [&device](const std::shared_ptr<power_strip_base> &strip) {
-                               return strip.get() == device.get();
-                           }),
-            m_strips.end());
+        const auto it = std::find_if(m_strips.begin(), m_strips.end(),
+            [&device](const std::shared_ptr<power_strip_base> &strip) {
+                return strip.get() == device.get();
+            });
+        if (it != m_strips.end())
+        {
+            closed.push_back((*it)->retire());
+            m_strips.erase(it);
+        }
     }
 
     return save();

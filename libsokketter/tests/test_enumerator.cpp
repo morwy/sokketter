@@ -7,7 +7,9 @@
 #include <device_enumerator.h>
 #include <device_registry.h>
 
+#include <atomic>
 #include <chrono>
+#include <future>
 
 namespace {
     using namespace std::chrono_literals;
@@ -96,41 +98,157 @@ namespace {
     };
 } // namespace
 
-TEST_F(enumerator_test, a_late_completion_of_an_abandoned_search_does_not_end_the_next_one)
+TEST_F(enumerator_test, late_results_of_an_abandoned_search_are_dropped)
 {
-    constexpr auto timeout = 500ms;
-    first_status third;
+    constexpr auto timeout = 300ms;
+    test_support::signal completed;
     device_enumerator enumerator(search, registry, timeout);
 
     /**
-     * @brief the first search is abandoned: its completion only comes after its wait ended.
+     * @brief the search is abandoned: it only answers after its wait ended.
      */
     search.hold_async(true);
-    enumerator.start(ethernet_only(), nullptr, nullptr);
-    ASSERT_TRUE(search.wait_for_async_searches(1));
+    enumerator.start(ethernet_only(), nullptr, [&completed](sokketter::enumeration_status status) {
+        if (status == sokketter::enumeration_status::COMPLETED)
+        {
+            completed.raise();
+        }
+    });
+    EXPECT_TRUE(search.wait_for_async_searches(1));
     std::this_thread::sleep_for(timeout * 2);
 
-    /**
-     * @brief the second search never completes on its own.
-     */
-    search.skip_completion = true;
-    enumerator.start(ethernet_only(), nullptr, nullptr);
-    ASSERT_TRUE(search.wait_for_async_searches(2));
-
-    /**
-     * @brief now the first search completes, while the second one waits.
-     */
-    const auto released = std::chrono::steady_clock::now();
     search.hold_async(false);
-    enumerator.start(ethernet_only(), nullptr, third.callback());
+    EXPECT_TRUE(completed.wait());
 
-    ASSERT_TRUE(third.arrived.wait());
-    EXPECT_GE(third.time - released, timeout / 2);
+    EXPECT_TRUE(registry.snapshot().empty());
+
+    enumerator.stop();
+    search.stop();
+}
+
+TEST_F(enumerator_test, the_next_search_waits_for_an_abandoned_one)
+{
+    constexpr auto timeout = 2s;
+    test_support::signal completed;
+    device_enumerator enumerator(search, registry, 300ms);
+
+    search.hold_async(true);
+    enumerator.start(ethernet_only(), nullptr, nullptr);
+    EXPECT_TRUE(search.wait_for_async_searches(1));
+    std::this_thread::sleep_for(600ms);
+
+    enumerator.start(ethernet_only(), nullptr, [&completed](sokketter::enumeration_status status) {
+        if (status == sokketter::enumeration_status::COMPLETED)
+        {
+            completed.raise();
+        }
+    });
 
     /**
-     * @brief as in the core: abandoned searches may still report until the search stops.
+     * @brief without the wait, kommpot would ignore the second search and it would find nothing.
      */
+    std::this_thread::sleep_for(100ms);
+    EXPECT_EQ(search.async_searches, 1);
+
+    search.hold_async(false);
+    EXPECT_TRUE(completed.wait(timeout));
+
+    EXPECT_EQ(search.async_searches, 2);
+    EXPECT_EQ(search.ignored_async_searches, 0);
+    EXPECT_EQ(registry.snapshot().size(), 1u);
+
     enumerator.stop();
+    search.stop();
+}
+
+TEST_F(enumerator_test, nothing_is_searched_after_stop_until_resume)
+{
+    test_support::signal completed;
+    device_enumerator enumerator(search, registry, 500ms);
+    enumerator.stop();
+
+    enumerator.start(ethernet_only(), nullptr,
+        [&completed](sokketter::enumeration_status) { completed.raise(); });
+    EXPECT_TRUE(enumerator.run(ethernet_only()).empty());
+    EXPECT_FALSE(completed.wait(200ms));
+    EXPECT_EQ(search.async_searches, 0);
+    EXPECT_EQ(search.find_calls, 0);
+
+    enumerator.resume();
+    EXPECT_EQ(enumerator.run(ethernet_only()).size(), 1u);
+
+    enumerator.stop();
+    search.stop();
+}
+
+TEST_F(enumerator_test, stop_waits_for_a_callback_on_kommpots_thread)
+{
+    test_support::signal entered;
+    test_support::signal release;
+    std::atomic_bool callback_ended = false;
+    device_enumerator enumerator(search, registry, 2s);
+
+    enumerator.start(
+        ethernet_only(),
+        [&](std::vector<std::shared_ptr<sokketter::power_strip>> &devices) {
+            if (devices.empty())
+            {
+                return;
+            }
+            entered.raise();
+            EXPECT_TRUE(release.wait());
+            callback_ended = true;
+        },
+        nullptr);
+    ASSERT_TRUE(entered.wait());
+
+    std::atomic_bool stopped = false;
+    std::thread stopping([&]() {
+        enumerator.stop();
+        stopped = true;
+    });
+
+    std::this_thread::sleep_for(100ms);
+    EXPECT_FALSE(stopped);
+
+    release.raise();
+    stopping.join();
+    EXPECT_TRUE(callback_ended);
+
+    search.stop();
+}
+
+TEST_F(enumerator_test, a_callback_that_starts_a_search_during_stop_does_not_deadlock)
+{
+    test_support::signal entered;
+    test_support::signal stop_began;
+    device_enumerator enumerator(search, registry, 2s);
+
+    sokketter::device_filter nothing;
+    nothing.usb = false;
+    nothing.ethernet = false;
+
+    /**
+     * @brief a search for nothing delivers its list on the search thread itself.
+     */
+    enumerator.start(
+        nothing,
+        [&](std::vector<std::shared_ptr<sokketter::power_strip>> &) {
+            entered.raise();
+            (void)stop_began.wait();
+            std::this_thread::sleep_for(50ms);
+            enumerator.start(nothing, nullptr, nullptr);
+        },
+        nullptr);
+    ASSERT_TRUE(entered.wait());
+
+    auto stopping = std::async(std::launch::async, [&]() {
+        stop_began.raise();
+        enumerator.stop();
+    });
+
+    EXPECT_EQ(stopping.wait_for(5s), std::future_status::ready);
+    stopping.get();
     search.stop();
 }
 
@@ -143,6 +261,7 @@ TEST_F(enumerator_test, a_search_starts_again_after_stop)
     enumerator.start(ethernet_only(), nullptr, nullptr);
     ASSERT_TRUE(search.wait_for_async_searches(1));
     enumerator.stop();
+    enumerator.resume();
 
     search.skip_completion = false;
     enumerator.start(ethernet_only(), nullptr, [&completed](sokketter::enumeration_status status) {

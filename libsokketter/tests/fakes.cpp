@@ -605,6 +605,17 @@ auto fakes::search::find_async(const std::vector<kommpot::device_identification>
     kommpot::device_callback device_cb, kommpot::status_callback status_cb) -> void
 {
     const std::lock_guard<std::mutex> lock(m_mutex);
+
+    /**
+     * @brief like kommpot, a search requested while another one runs is ignored silently.
+     */
+    if (m_is_async_running)
+    {
+        ++ignored_async_searches;
+        return;
+    }
+    m_is_async_running = true;
+
     const bool skips_completion = skip_completion;
     m_threads.emplace_back([this, identifications, device_cb, status_cb, skips_completion]() {
         {
@@ -624,6 +635,16 @@ auto fakes::search::find_async(const std::vector<kommpot::device_identification>
         if (device_cb)
         {
             device_cb(found);
+        }
+
+        /**
+         * @attention kommpot ends its search just after reporting COMPLETED; the fake ends it just
+         * before, so that tests do not race on that short window. In the library the last known
+         * address probe runs between a completion and the next search.
+         */
+        {
+            const std::lock_guard<std::mutex> end_lock(m_mutex);
+            m_is_async_running = false;
         }
 
         if (status_cb && !skips_completion)

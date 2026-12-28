@@ -7,6 +7,7 @@
 #include <Qt/PowerStripListItem.h>
 #include <Qt/SocketEditForm.h>
 #include <Qt/SocketListItem.h>
+#include <activity_tracker.h>
 #include <app_logger.h>
 #include <app_settings_storage.h>
 #include <mcp_server_controller.h>
@@ -14,7 +15,6 @@
 #include <spdlog/sinks/daily_file_sink.h>
 #include <spdlog/spdlog.h>
 #include <theme_stylesheets.h>
-#include <activity_tracker.h>
 
 #ifdef Q_OS_WIN
 #    include <windows_titlebar_theme.h>
@@ -42,72 +42,74 @@
 #include <QtConcurrent>
 
 namespace {
-/**
- * @brief Qt reports the scroll bar margin on both sides of the list; empirically double the
- * scroll bar size must be subtracted from the list size to obtain the area the hosted item
- * widgets can occupy.
- */
-constexpr int SCROLLBAR_MARGIN_FACTOR = 2;
+    /**
+     * @brief Qt reports the scroll bar margin on both sides of the list; empirically double the
+     * scroll bar size must be subtracted from the list size to obtain the area the hosted item
+     * widgets can occupy.
+     */
+    constexpr int SCROLLBAR_MARGIN_FACTOR = 2;
 
-/**
- * @brief computes the area of a list widget that hosted items can occupy, compensating for
- * its currently visible scroll bars.
- */
-auto visible_area(const QListWidget *list_widget) -> QSize
-{
-    int visible_width = list_widget->width();
-    if (list_widget->verticalScrollBar()->isVisible())
+    /**
+     * @brief computes the area of a list widget that hosted items can occupy, compensating for
+     * its currently visible scroll bars.
+     */
+    auto visible_area(const QListWidget *list_widget) -> QSize
     {
-        visible_width -= list_widget->verticalScrollBar()->width() * SCROLLBAR_MARGIN_FACTOR;
+        int visible_width = list_widget->width();
+        if (list_widget->verticalScrollBar()->isVisible())
+        {
+            visible_width -= list_widget->verticalScrollBar()->width() * SCROLLBAR_MARGIN_FACTOR;
+        }
+
+        int visible_height = list_widget->height();
+        if (list_widget->horizontalScrollBar()->isVisible())
+        {
+            visible_height -=
+                list_widget->horizontalScrollBar()->height() * SCROLLBAR_MARGIN_FACTOR;
+        }
+
+        return QSize(visible_width, visible_height);
     }
 
-    int visible_height = list_widget->height();
-    if (list_widget->horizontalScrollBar()->isVisible())
+    /**
+     * @brief the narrowest part of the title bar that must stay on a screen for the window to be
+     * draggable.
+     */
+    constexpr int MIN_VISIBLE_TITLE_BAR_WIDTH = 100;
+
+    /**
+     * @brief returns the saved client geometry, or the same size centered on the primary screen
+     * when the title bar above it would not be fully on any screen (a disconnected monitor, or a
+     * position saved by versions that moved the window up on every relaunch).
+     */
+    auto reachable_geometry(const QRect &geometry, int title_bar_height) -> QRect
     {
-        visible_height -= list_widget->horizontalScrollBar()->height() * SCROLLBAR_MARGIN_FACTOR;
-    }
+        const QRect title_bar(
+            geometry.x(), geometry.y() - title_bar_height, geometry.width(), title_bar_height);
+        const int min_visible_width = qMin(MIN_VISIBLE_TITLE_BAR_WIDTH, title_bar.width());
 
-    return QSize(visible_width, visible_height);
-}
+        const auto screens = QGuiApplication::screens();
+        for (const QScreen *screen : screens)
+        {
+            const QRect visible = screen->availableGeometry().intersected(title_bar);
+            if (visible.height() == title_bar.height() && visible.width() >= min_visible_width)
+            {
+                return geometry;
+            }
+        }
 
-/**
- * @brief the narrowest part of the title bar that must stay on a screen for the window to be
- * draggable.
- */
-constexpr int MIN_VISIBLE_TITLE_BAR_WIDTH = 100;
-
-/**
- * @brief returns the saved client geometry, or the same size centered on the primary screen
- * when the title bar above it would not be fully on any screen (a disconnected monitor, or a
- * position saved by versions that moved the window up on every relaunch).
- */
-auto reachable_geometry(const QRect &geometry, int title_bar_height) -> QRect
-{
-    const QRect title_bar(
-        geometry.x(), geometry.y() - title_bar_height, geometry.width(), title_bar_height);
-    const int min_visible_width = qMin(MIN_VISIBLE_TITLE_BAR_WIDTH, title_bar.width());
-
-    const auto screens = QGuiApplication::screens();
-    for (const QScreen *screen : screens)
-    {
-        const QRect visible = screen->availableGeometry().intersected(title_bar);
-        if (visible.height() == title_bar.height() && visible.width() >= min_visible_width)
+        const QScreen *primary = QGuiApplication::primaryScreen();
+        if (primary == nullptr)
         {
             return geometry;
         }
-    }
 
-    const QScreen *primary = QGuiApplication::primaryScreen();
-    if (primary == nullptr)
-    {
-        return geometry;
+        QRect centered = geometry;
+        centered.moveCenter(primary->availableGeometry().center());
+        centered.moveTop(
+            qMax(centered.top(), primary->availableGeometry().top() + title_bar_height));
+        return centered;
     }
-
-    QRect centered = geometry;
-    centered.moveCenter(primary->availableGeometry().center());
-    centered.moveTop(qMax(centered.top(), primary->availableGeometry().top() + title_bar_height));
-    return centered;
-}
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
@@ -366,9 +368,10 @@ auto MainWindow::onNewPowerStripReceived(
      * the list sorted by name), existing items are updated in place and only genuinely new or
      * removed rows are created or deleted.
      */
-    auto *placeholder_item = list_widget->count() > 0
-        ? qobject_cast<EmptyPowerStripListItem *>(list_widget->itemWidget(list_widget->item(0)))
-        : nullptr;
+    auto *placeholder_item =
+        list_widget->count() > 0
+            ? qobject_cast<EmptyPowerStripListItem *>(list_widget->itemWidget(list_widget->item(0)))
+            : nullptr;
 
     /**
      * @brief an empty-list placeholder is no longer needed once real devices arrived.
@@ -384,8 +387,8 @@ auto MainWindow::onNewPowerStripReceived(
      * @brief drop the rows that exceed the new device count (devices disappeared); a still
      * present placeholder row is excluded from the trim and managed separately below.
      */
-    while (list_widget->count()
-        > static_cast<int>(power_strips.size()) + (placeholder_item != nullptr ? 1 : 0))
+    while (list_widget->count() >
+           static_cast<int>(power_strips.size()) + (placeholder_item != nullptr ? 1 : 0))
     {
         auto *stale_item = list_widget->takeItem(list_widget->count() - 1);
         if (auto *stale_widget = list_widget->itemWidget(stale_item))
@@ -740,8 +743,8 @@ auto MainWindow::report_device_operation_failure(
      * @brief window-modal and opened without blocking, so that the device search below runs while
      * the message is shown.
      */
-    auto *message_box = new QMessageBox(QMessageBox::Warning, "Device operation failed",
-        text + "\n" + hint, QMessageBox::Ok, this);
+    auto *message_box = new QMessageBox(
+        QMessageBox::Warning, "Device operation failed", text + "\n" + hint, QMessageBox::Ok, this);
     message_box->setAttribute(Qt::WA_DeleteOnClose);
     message_box->open();
 
@@ -939,8 +942,8 @@ auto MainWindow::save_new_configuration() -> void
     const auto result = m_device->apply(settings);
     if (result != sokketter::operation_result::OK)
     {
-        SPDLOG_LOGGER_ERROR(APP_LOGGER, "{}: saving the new settings failed ({}).",
-            m_device->to_string(), static_cast<int>(result));
+        SPDLOG_LOGGER_ERROR(APP_LOGGER, "{}: saving the new settings failed: {}.",
+            m_device->to_string(), sokketter::operation_result_to_string(result));
     }
 }
 
@@ -1005,18 +1008,19 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
          * responsive. The library stores and saves the password only if the device accepted it,
          * so a rejected password is never kept.
          */
+        auto outcome = std::make_shared<sokketter::operation_result>(
+            sokketter::operation_result::NOT_CONNECTED);
+
         run_device_task(
-            [device, needs_password, password]() -> bool {
-                const auto result =
-                    needs_password ? device->log_in(password) : device->verify_login();
+            [device, needs_password, password, outcome]() -> bool {
+                *outcome = needs_password ? device->log_in(password) : device->verify_login();
 
                 /**
                  * @brief a login that worked but could not be saved still counts as a success.
                  */
-                return result == sokketter::operation_result::OK ||
-                       result == sokketter::operation_result::NOT_SAVED;
+                return sokketter::succeeded(*outcome);
             },
-            [this, device, guard](bool success) {
+            [this, device, guard, outcome](bool success) {
                 if (success && guard != nullptr)
                 {
                     /**
@@ -1044,10 +1048,12 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
                 }
                 else
                 {
-                    SPDLOG_LOGGER_ERROR(APP_LOGGER, "Authentication failed.");
+                    const auto reason = sokketter::operation_result_to_string(*outcome);
+                    SPDLOG_LOGGER_ERROR(APP_LOGGER, "Authentication failed: {}.", reason);
 
                     m_ui->authentication_status_label->setText(
-                        "Authentication failed! Please try again.");
+                        QString("Authentication failed: %1. Please try again.")
+                            .arg(QString::fromStdString(reason)));
 
                     m_ui->authentication_status_label->show();
                 }
@@ -1222,13 +1228,12 @@ auto MainWindow::initialize_mcp_server_settings() -> void
      * mcp_server_controller::submit_port().
      */
     m_ui->settings_mcp_server_port_line_edit->setText(QString::number(settings.mcp_server_port));
-    QObject::connect(m_ui->settings_mcp_server_port_line_edit, &QLineEdit::returnPressed, this,
-        [this]() {
-            m_mcp_server_controller->submit_port(
-                m_ui->settings_mcp_server_port_line_edit->text());
+    QObject::connect(
+        m_ui->settings_mcp_server_port_line_edit, &QLineEdit::returnPressed, this, [this]() {
+            m_mcp_server_controller->submit_port(m_ui->settings_mcp_server_port_line_edit->text());
         });
-    QObject::connect(m_mcp_server_controller, &mcp_server_controller::port_changed, this,
-        [this](uint16_t port) {
+    QObject::connect(
+        m_mcp_server_controller, &mcp_server_controller::port_changed, this, [this](uint16_t port) {
             m_ui->settings_mcp_server_port_line_edit->setText(QString::number(port));
         });
 
@@ -1470,14 +1475,17 @@ auto MainWindow::onSocketClicked(QListWidgetItem *item) -> void
      */
     const std::optional<bool> shown_state = socket_item->state();
     auto new_state = std::make_shared<std::optional<bool>>(std::nullopt);
+    auto outcome =
+        std::make_shared<sokketter::operation_result>(sokketter::operation_result::NOT_CONNECTED);
 
     run_device_task(
-        [device, index, shown_state, new_state]() -> bool {
-            const auto result = shown_state.has_value() ? device->power(index, !*shown_state)
-                                                        : device->toggle(index);
-            if (result != sokketter::operation_result::OK)
+        [device, index, shown_state, new_state, outcome]() -> bool {
+            *outcome = shown_state.has_value() ? device->power(index, !*shown_state)
+                                               : device->toggle(index);
+            if (!sokketter::succeeded(*outcome))
             {
-                SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed toggling a socket!");
+                SPDLOG_LOGGER_ERROR(APP_LOGGER, "Failed toggling a socket: {}.",
+                    sokketter::operation_result_to_string(*outcome));
                 return false;
             }
 
@@ -1488,7 +1496,7 @@ auto MainWindow::onSocketClicked(QListWidgetItem *item) -> void
             *new_state = device->power_state(index).is_on;
             return true;
         },
-        [this, guard, device, index, new_state](bool is_switched) {
+        [this, guard, device, index, new_state, outcome](bool is_switched) {
             /**
              * @brief on failure the shown state is kept: the device was not switched, and asking
              * it for the state again would only wait for another timeout.
@@ -1496,7 +1504,10 @@ auto MainWindow::onSocketClicked(QListWidgetItem *item) -> void
             if (!is_switched && m_device == device)
             {
                 report_device_operation_failure(
-                    device, QString("Socket %1 could not be switched.").arg(index + 1));
+                    device, QString("Socket %1 could not be switched: %2.")
+                                .arg(index + 1)
+                                .arg(QString::fromStdString(
+                                    sokketter::operation_result_to_string(*outcome))));
             }
 
             if (guard == nullptr)

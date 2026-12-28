@@ -51,6 +51,8 @@ auto sokketter_core::initialize() -> bool
         return false;
     }
 
+    m_enumerator.resume();
+
     if (!m_registry.open())
     {
         SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
@@ -65,20 +67,21 @@ auto sokketter_core::deinitialize() -> bool
 {
     m_updates.stop();
 
+    /**
+     * @brief once the enumerator is stopped, no search and no search callback runs anymore, so
+     * the registry can be saved and closed. Closing it retires the strips and releases their
+     * connections while the search layer that made them still runs; the search layer is torn
+     * down last.
+     */
     m_enumerator.stop();
 
-    /**
-     * @brief wait for any ongoing device enumeration to finish before persisting or releasing
-     *        the database, otherwise the enumeration thread mutates the database while it is
-     *        being saved or cleared, and devices reported after the save would be lost.
-     */
-    m_search.stop();
+    const bool is_saved = m_registry.close();
 
-    m_registry.close();
+    m_search.stop();
 
     m_logging.stop();
 
-    return true;
+    return is_saved;
 }
 
 auto sokketter_core::logging() -> logging_session &

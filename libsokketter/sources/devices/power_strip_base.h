@@ -8,6 +8,7 @@
 
 #include <third-party/kommpot/libkommpot/include/libkommpot.h>
 
+#include <atomic>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -47,6 +48,8 @@ public:
      * the stored settings.
      * @param record the stored entry.
      * @attention only while loading, before other threads can reach the strip.
+     * @attention the stored authentication type is ignored: whether a strip needs a login comes
+     * from its model only.
      */
     auto restore(const stored_power_strip &record) -> void;
 
@@ -165,6 +168,21 @@ public:
      */
     [[nodiscard]] auto detach() -> std::shared_ptr<kommpot::device_communication>;
 
+    /**
+     * @brief takes the strip out of service for good: every later operation returns FORGOTTEN, it
+     * is never attached again, and nothing is saved for it.
+     * @return the connection, detached as by detach(); release it outside any lock.
+     * @attention called by the registry when the strip is forgotten or the registry is closed,
+     * since an application may still hold the strip.
+     */
+    [[nodiscard]] auto retire() -> std::shared_ptr<kommpot::device_communication>;
+
+    /**
+     * @brief whether retire() was called.
+     * @return true once the strip is out of service.
+     */
+    [[nodiscard]] auto is_retired() const -> bool;
+
 protected:
     /**
      * @brief what a strip knows about itself, apart from its sockets.
@@ -262,6 +280,11 @@ private:
      * @attention lock order: taken before the communication mutexes and m_state_mutex.
      */
     std::mutex m_operation_mutex;
+
+    /**
+     * @brief set by retire(); never cleared.
+     */
+    std::atomic_bool m_retired = false;
 
     /**
      * @brief checks a socket index against the model, and logs if it is out of range.

@@ -289,9 +289,15 @@ namespace fakes {
         std::atomic_int stops = 0;
 
         /**
-         * @brief the number of find_async() calls.
+         * @brief the number of find_async() calls that searched.
          */
         std::atomic_int async_searches = 0;
+
+        /**
+         * @brief the number of find_async() calls ignored, as kommpot does, because another one
+         * was still running.
+         */
+        std::atomic_int ignored_async_searches = 0;
 
         /**
          * @brief the number of find() calls.
@@ -349,6 +355,11 @@ namespace fakes {
          * @brief true while blocking searches are held.
          */
         bool m_hold_blocking = false;
+
+        /**
+         * @brief true while an asynchronous search runs; guarded by m_mutex.
+         */
+        bool m_is_async_running = false;
 
         /**
          * @brief finds the present simulated strips that match, without counting or holding.

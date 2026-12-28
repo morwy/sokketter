@@ -3,7 +3,11 @@
 #include <file_replace.h>
 #include <logging.h>
 
+#include <array>
+#include <chrono>
+#include <ctime>
 #include <fstream>
+#include <iterator>
 #include <json/json.hpp>
 #include <spdlog/spdlog.h>
 
@@ -93,6 +97,49 @@ namespace {
 
         return record;
     }
+
+    /**
+     * @brief copies devices.json next to itself as devices.json.corrupt-<local time>, before a
+     * session that could read only part of it may replace it.
+     * @return true if the copy exists; false if it could not be made, in which case the file must
+     * not be overwritten.
+     */
+    auto set_aside() -> bool
+    {
+        const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        std::tm local_time{};
+#ifdef _WIN32
+        localtime_s(&local_time, &now);
+#else
+        localtime_r(&now, &local_time);
+#endif
+        std::array<char, 32> stamp{};
+        std::strftime(stamp.data(), stamp.size(), "%Y%m%d-%H%M%S", &local_time);
+
+        const auto original = database_storage::path();
+        auto copy = original;
+        copy += std::string(".corrupt-") + stamp.data();
+        for (int suffix = 1; std::filesystem::exists(copy) && suffix < 100; ++suffix)
+        {
+            copy = original;
+            copy += std::string(".corrupt-") + stamp.data() + "-" + std::to_string(suffix);
+        }
+
+        std::error_code error_code;
+        if (!std::filesystem::copy_file(original, copy, error_code))
+        {
+            SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+                "Failed keeping a copy of the damaged device database as '{}': {}. It is not "
+                "written in this session, so changes of this session are not kept.",
+                copy.string(), error_code.message());
+            return false;
+        }
+
+        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+            "The damaged device database was kept as '{}'; the readable devices are used.",
+            copy.string());
+        return true;
+    }
 } // namespace
 
 auto database_storage::load() -> std::optional<std::vector<stored_power_strip>>
@@ -102,55 +149,72 @@ auto database_storage::load() -> std::optional<std::vector<stored_power_strip>>
 
     std::vector<stored_power_strip> records;
 
-    if (!std::filesystem::exists(path()))
+    std::error_code error_code;
+    if (!std::filesystem::exists(path(), error_code) && !error_code)
     {
         SPDLOG_LOGGER_INFO(
             SOKKETTER_LOGGER, "No device database file was found, skipping restoring.");
         return records;
     }
 
-    std::ifstream file(path().string());
-    if (!file.is_open())
+    std::string content;
     {
-        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
-            "Failed opening the device database file for reading! It is not written in this "
-            "session, so changes of this session are not kept.");
-        return std::nullopt;
-    }
-
-    try
-    {
-        nlohmann::json j;
-        file >> j;
-
-        if (!j.is_array())
+        std::ifstream file(path().string(), std::ios::binary);
+        if (!file.is_open())
         {
-            throw nlohmann::json::type_error::create(302, "the device database is not a list", &j);
+            SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+                "Failed opening the device database file for reading! It is not written in this "
+                "session, so changes of this session are not kept.");
+            return std::nullopt;
         }
 
-        for (const auto &entry : j)
+        content.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        if (file.bad())
         {
-            /**
-             * @attention a null entry was written for a strip of an unknown type by older
-             * versions; it is dropped instead of becoming a device without a model.
-             */
-            if (entry.is_null())
-            {
-                SPDLOG_LOGGER_ERROR(
-                    SOKKETTER_LOGGER, "Skipping an empty entry of the device database.");
-                continue;
-            }
+            SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+                "Failed reading the device database file! It is not written in this session, so "
+                "changes of this session are not kept.");
+            return std::nullopt;
+        }
+    }
 
+    const auto j = nlohmann::json::parse(content, nullptr, false);
+    if (j.is_discarded() || !j.is_array())
+    {
+        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+            "The device database file '{}' is not a list of devices.", path().string());
+        return set_aside() ? std::optional(records) : std::nullopt;
+    }
+
+    bool has_unreadable_entry = false;
+    for (const auto &entry : j)
+    {
+        /**
+         * @attention a null entry was written for a strip of an unknown type by older versions;
+         * it is dropped instead of becoming a device without a model.
+         */
+        if (entry.is_null())
+        {
+            SPDLOG_LOGGER_ERROR(
+                SOKKETTER_LOGGER, "Skipping an empty entry of the device database.");
+            continue;
+        }
+
+        try
+        {
             records.push_back(from_json(entry));
         }
+        catch (const nlohmann::json::exception &exception)
+        {
+            SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+                "Skipping an unreadable entry of the device database: {}.", exception.what());
+            has_unreadable_entry = true;
+        }
     }
-    catch (const nlohmann::json::exception &exception)
+
+    if (has_unreadable_entry && !set_aside())
     {
-        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
-            "Failed restoring the device database from '{}' file: {}. Starting with an empty "
-            "database.",
-            path().string(), exception.what());
-        records.clear();
+        return std::nullopt;
     }
 
     return records;

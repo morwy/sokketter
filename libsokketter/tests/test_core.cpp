@@ -9,6 +9,9 @@
 #include <sokketter_core.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <thread>
 
@@ -520,7 +523,7 @@ TEST_F(core_test, the_latest_waiting_request_wins)
     EXPECT_EQ(search.async_searches, 2);
 }
 
-TEST_F(core_test, a_search_still_running_at_shutdown_is_saved)
+TEST_F(core_test, a_search_still_running_at_shutdown_changes_nothing)
 {
     start_core();
     add_lan(LAN_ID, "192.168.1.20");
@@ -531,11 +534,13 @@ TEST_F(core_test, a_search_still_running_at_shutdown_is_saved)
     ASSERT_TRUE(search.wait_for_async_searches(1));
 
     /**
-     * @brief returns although the search did not finish; the late result is still stored.
+     * @brief returns although the search did not finish; once shutdown began, its late result is
+     * dropped instead of reaching a registry that is being closed. The strip is found again by the
+     * next session's search.
      */
     stop_core();
 
-    EXPECT_EQ(stored_entry(LAN_ID).value("id", ""), LAN_ID);
+    EXPECT_TRUE(stored_entry(LAN_ID).is_null());
 }
 
 TEST_F(core_test, a_forgotten_strip_is_removed_from_the_file)
@@ -553,12 +558,74 @@ TEST_F(core_test, a_forgotten_strip_is_removed_from_the_file)
     EXPECT_FALSE(stored_entry(USB_ID).is_null());
 }
 
-TEST_F(core_test, a_corrupt_file_starts_an_empty_database)
+namespace {
+    /**
+     * @brief the copies of a damaged devices.json kept next to it.
+     * @param database the path of devices.json.
+     * @return the content of each copy.
+     */
+    auto corrupt_copies(const std::filesystem::path &database) -> std::vector<std::string>
+    {
+        std::vector<std::string> copies;
+        for (const auto &entry : std::filesystem::directory_iterator(database.parent_path()))
+        {
+            const auto name = entry.path().filename().string();
+            if (name.rfind(database.filename().string() + ".corrupt-", 0) == 0)
+            {
+                std::ifstream file(entry.path(), std::ios::binary);
+                copies.emplace_back(
+                    std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+            }
+        }
+        return copies;
+    }
+} // namespace
+
+TEST_F(core_test, a_corrupt_file_is_kept_before_it_is_replaced)
 {
-    storage.write_database("{ not json");
+    const std::string content = "[{ \"type\": \"GEMBIRD-SIS-PM\", \"id\": \"aa:bb\", \"na";
+    storage.write_database(content);
     start_core();
 
     EXPECT_TRUE(core->enumerator().run(nothing()).empty());
+    stop_core();
+
+    const auto copies = corrupt_copies(storage.database_path());
+    ASSERT_EQ(copies.size(), 1u);
+    EXPECT_EQ(copies[0], content);
+}
+
+TEST_F(core_test, an_unreadable_entry_drops_only_itself)
+{
+    const std::string content =
+        R"([{"type": "GEMBIRD-SIS-PM", "id": "aa:bb", "name": "Kept", "description": "",)"
+        R"( "sockets": [{"name": "x"}, {"name": "y"}, {"name": "z"}, {"name": "w"}]},)"
+        R"( {"type": "GEMBIRD-SIS-PM", "id": "cc:dd", "name": 5, "description": "",)"
+        R"( "sockets": [{"name": "x"}, {"name": "y"}, {"name": "z"}, {"name": "w"}]}])";
+    storage.write_database(content);
+    start_core();
+
+    const auto strips = core->registry().snapshot();
+    ASSERT_EQ(strips.size(), 1u);
+    EXPECT_EQ(strips[0]->id(), "aa:bb");
+    stop_core();
+
+    const auto copies = corrupt_copies(storage.database_path());
+    ASSERT_EQ(copies.size(), 1u);
+    EXPECT_EQ(copies[0], content);
+
+    const auto stored = storage.read_database();
+    ASSERT_EQ(stored.size(), 1u);
+    EXPECT_EQ(stored[0].value("name", ""), "Kept");
+}
+
+TEST_F(core_test, a_readable_file_is_not_copied)
+{
+    storage.write_database("[]");
+    start_core();
+    stop_core();
+
+    EXPECT_TRUE(corrupt_copies(storage.database_path()).empty());
 }
 
 TEST_F(core_test, a_failed_start_leaves_the_file_alone)
@@ -576,6 +643,72 @@ TEST_F(core_test, a_failed_start_leaves_the_file_alone)
     stop_core();
 
     EXPECT_EQ(storage.read_database(), before);
+}
+
+TEST_F(core_test, a_forgotten_strip_reports_forgotten_and_saves_nothing)
+{
+    add_usb();
+    start_core();
+    core->enumerator().run(usb_only());
+
+    std::shared_ptr<sokketter::power_strip> strip = core->registry().find(USB_ID);
+    ASSERT_NE(strip, nullptr);
+    ASSERT_TRUE(core->registry().forget(strip));
+
+    auto settings = strip->info().settings;
+    settings.name = "Renamed after forgetting";
+    EXPECT_EQ(strip->apply(settings), sokketter::operation_result::FORGOTTEN);
+    EXPECT_EQ(strip->power(0, true), sokketter::operation_result::FORGOTTEN);
+    EXPECT_EQ(strip->toggle(0), sokketter::operation_result::FORGOTTEN);
+    EXPECT_EQ(strip->power_state(0).result, sokketter::operation_result::FORGOTTEN);
+    EXPECT_EQ(strip->log_out(), sokketter::operation_result::FORGOTTEN);
+    EXPECT_FALSE(strip->is_connected());
+    EXPECT_TRUE(stored_entry(USB_ID).is_null());
+
+    /**
+     * @brief found again, the strip is a new object that works.
+     */
+    core->enumerator().run(usb_only());
+    auto found_again = core->registry().find(USB_ID);
+    ASSERT_NE(found_again, nullptr);
+    EXPECT_NE(found_again.get(), strip.get());
+    EXPECT_EQ(found_again->power(0, true), sokketter::operation_result::OK);
+}
+
+TEST_F(core_test, a_strip_kept_after_deinitialize_reports_forgotten)
+{
+    add_usb();
+    start_core();
+    core->enumerator().run(usb_only());
+
+    std::shared_ptr<sokketter::power_strip> strip = core->registry().find(USB_ID);
+    ASSERT_NE(strip, nullptr);
+    restart_core();
+
+    auto settings = strip->info().settings;
+    settings.name = "Renamed after closing";
+    EXPECT_EQ(strip->apply(settings), sokketter::operation_result::FORGOTTEN);
+    EXPECT_FALSE(strip->is_connected());
+
+    auto restored = core->registry().find(USB_ID);
+    ASSERT_NE(restored, nullptr);
+    EXPECT_NE(restored->info().settings.name, "Renamed after closing");
+}
+
+TEST_F(core_test, deinitialize_reports_a_session_that_could_not_be_saved)
+{
+    storage.write_database("[]");
+    start_core();
+    EXPECT_TRUE(core->deinitialize());
+
+    /**
+     * @brief a folder in place of devices.json can be neither read nor replaced.
+     */
+    std::filesystem::remove(storage.database_path());
+    std::filesystem::create_directories(storage.database_path());
+    ASSERT_TRUE(core->initialize());
+    EXPECT_FALSE(core->deinitialize());
+    std::filesystem::remove_all(storage.database_path());
 }
 
 TEST_F(core_test, a_socket_renamed_with_apply_is_saved_and_loaded)
@@ -764,7 +897,7 @@ TEST_F(core_test, info_describes_the_strip)
     EXPECT_EQ(info.settings.sockets.size(), 4u);
 }
 
-TEST_F(core_test, apply_after_the_registry_closed_reports_not_saved)
+TEST_F(core_test, apply_after_the_registry_closed_reports_forgotten)
 {
     add_usb();
     start_core();
@@ -779,8 +912,8 @@ TEST_F(core_test, apply_after_the_registry_closed_reports_not_saved)
 
     auto settings = strip->info().settings;
     settings.name = "Too late";
-    EXPECT_EQ(strip->apply(settings), sokketter::operation_result::NOT_SAVED);
-    EXPECT_EQ(strip->info().settings.name, "Too late");
+    EXPECT_EQ(strip->apply(settings), sokketter::operation_result::FORGOTTEN);
+    EXPECT_NE(strip->info().settings.name, "Too late");
 }
 
 TEST_F(core_test, a_blocking_search_returns_only_the_strips_the_filter_includes)

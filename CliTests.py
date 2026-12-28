@@ -1601,7 +1601,7 @@ class CliTests:
     def test_cli_hw_25(self) -> None:
         """
         @brief CLI-HW-25: EG-PMxx-LAN login with a wrong password. Exit 1; stderr
-        "Authentication failed: the device rejected the credentials."; the wrong password is never
+        "Authentication failed: the device did not accept the password."; the wrong password is never
         persisted to devices.json.
         """
         device = self.__require_first_lan()
@@ -1624,7 +1624,7 @@ class CliTests:
         self.__expect_exit(result, 1, "LAN wrong password login")
         self.__expect_in(
             result.stderr,
-            "Authentication failed: the device rejected the credentials.",
+            "Authentication failed: the device did not accept the password.",
             "LAN wrong password login",
         )
 

@@ -28,6 +28,16 @@ namespace {
             return false;
         }
     }
+
+    /**
+     * @brief tells whether log_in() and log_out() apply to a strip.
+     * @param authentication whether the strip needs a login.
+     * @return true only for a strip that needs a password; NONE and UNKNOWN have no login.
+     */
+    auto has_login(sokketter::power_strip_authentication_type authentication) -> bool
+    {
+        return authentication == sokketter::power_strip_authentication_type::PASSWORD_ONLY;
+    }
 } // namespace
 
 power_strip_base::power_strip_base(const power_strip_model &model, persist_function persist)
@@ -40,7 +50,7 @@ power_strip_base::power_strip_base(const power_strip_model &model, persist_funct
 
 bool power_strip_base::initialize(std::shared_ptr<kommpot::device_communication> communication)
 {
-    if (communication == nullptr)
+    if (communication == nullptr || is_retired())
     {
         return false;
     }
@@ -66,17 +76,21 @@ auto power_strip_base::restore(const stored_power_strip &record) -> void
         state.name = record.settings.name;
         state.description = record.settings.description;
         state.password = record.password;
-
-        /**
-         * @attention backwards compatibility: if the authentication type is unknown, it means that
-         * the power strip was saved before the authentication type was introduced, so the model's
-         * default applies.
-         */
-        if (record.authentication != sokketter::power_strip_authentication_type::UNKNOWN)
-        {
-            state.authentication = record.authentication;
-        }
     });
+
+    /**
+     * @attention whether a strip needs a login is a fact of its model. The stored value is still
+     * read, so that older files load, but it never overrides the model: a strip stored with the
+     * wrong value would otherwise refuse every login and still demand a password to switch.
+     */
+    if (record.authentication != sokketter::power_strip_authentication_type::UNKNOWN &&
+        record.authentication != m_model.authentication)
+    {
+        SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
+            "{}: ignoring the stored authentication type '{}', the model's '{}' applies.",
+            record.id, sokketter::power_strip_authentication_type_to_string(record.authentication),
+            sokketter::power_strip_authentication_type_to_string(m_model.authentication));
+    }
 
     if (record.settings.sockets.empty())
     {
@@ -114,7 +128,11 @@ auto power_strip_base::record() const -> stored_power_strip
 
 auto power_strip_base::persist() const -> bool
 {
-    return m_persist != nullptr && m_persist();
+    /**
+     * @attention a strip retired meanwhile is no longer in the registry's list, so a save would
+     * report success without keeping its change.
+     */
+    return m_persist != nullptr && !is_retired() && m_persist();
 }
 
 auto power_strip_base::model() const -> const power_strip_model &
@@ -166,6 +184,11 @@ auto power_strip_base::info() const -> sokketter::power_strip_info
 auto power_strip_base::apply(const sokketter::power_strip_settings &settings)
     -> sokketter::operation_result
 {
+    if (is_retired())
+    {
+        return sokketter::operation_result::FORGOTTEN;
+    }
+
     {
         const std::lock_guard<std::mutex> state_lock(m_state_mutex);
 
@@ -186,10 +209,15 @@ auto power_strip_base::apply(const sokketter::power_strip_settings &settings)
 
 auto power_strip_base::log_in(const std::string &password) -> sokketter::operation_result
 {
+    if (is_retired())
+    {
+        return sokketter::operation_result::FORGOTTEN;
+    }
+
     {
         const std::lock_guard<std::mutex> state_lock(m_state_mutex);
 
-        if (m_state.authentication == sokketter::power_strip_authentication_type::NONE)
+        if (!has_login(m_state.authentication))
         {
             return sokketter::operation_result::NOT_SUPPORTED;
         }
@@ -212,11 +240,15 @@ auto power_strip_base::log_in(const std::string &password) -> sokketter::operati
 
 auto power_strip_base::log_out() -> sokketter::operation_result
 {
+    if (is_retired())
+    {
+        return sokketter::operation_result::FORGOTTEN;
+    }
+
     {
         const std::lock_guard<std::mutex> state_lock(m_state_mutex);
 
-        if (m_state.authentication == sokketter::power_strip_authentication_type::NONE ||
-            m_state.authentication == sokketter::power_strip_authentication_type::UNKNOWN)
+        if (!has_login(m_state.authentication))
         {
             return sokketter::operation_result::NOT_SUPPORTED;
         }
@@ -229,6 +261,11 @@ auto power_strip_base::log_out() -> sokketter::operation_result
 
 auto power_strip_base::verify_login() -> sokketter::operation_result
 {
+    if (is_retired())
+    {
+        return sokketter::operation_result::FORGOTTEN;
+    }
+
     std::string stored_password;
     {
         const std::lock_guard<std::mutex> state_lock(m_state_mutex);
@@ -246,6 +283,11 @@ auto power_strip_base::verify_login() -> sokketter::operation_result
 
 auto power_strip_base::power(size_t socket, bool on) -> sokketter::operation_result
 {
+    if (is_retired())
+    {
+        return sokketter::operation_result::FORGOTTEN;
+    }
+
     if (!is_valid_socket(socket))
     {
         return sokketter::operation_result::INVALID_SOCKET;
@@ -258,6 +300,11 @@ auto power_strip_base::power(size_t socket, bool on) -> sokketter::operation_res
 
 auto power_strip_base::toggle(size_t socket) -> sokketter::operation_result
 {
+    if (is_retired())
+    {
+        return sokketter::operation_result::FORGOTTEN;
+    }
+
     if (!is_valid_socket(socket))
     {
         return sokketter::operation_result::INVALID_SOCKET;
@@ -288,6 +335,11 @@ auto power_strip_base::toggle(size_t socket) -> sokketter::operation_result
 
 auto power_strip_base::power_state(size_t socket) -> sokketter::socket_reading
 {
+    if (is_retired())
+    {
+        return {sokketter::operation_result::FORGOTTEN, std::nullopt};
+    }
+
     if (!is_valid_socket(socket))
     {
         return {sokketter::operation_result::INVALID_SOCKET, std::nullopt};
@@ -341,6 +393,18 @@ auto power_strip_base::detach() -> std::shared_ptr<kommpot::device_communication
     const std::lock_guard<std::mutex> state_lock(m_state_mutex);
 
     return std::exchange(m_communication, nullptr);
+}
+
+auto power_strip_base::retire() -> std::shared_ptr<kommpot::device_communication>
+{
+    m_retired = true;
+
+    return detach();
+}
+
+auto power_strip_base::is_retired() const -> bool
+{
+    return m_retired;
 }
 
 auto power_strip_base::update_state(const std::function<void(strip_state &)> &update) -> void
