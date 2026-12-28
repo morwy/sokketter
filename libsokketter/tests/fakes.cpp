@@ -513,39 +513,33 @@ auto fakes::search::start() -> bool
     ++starts;
     const std::lock_guard<std::mutex> lock(m_mutex);
     m_stopping = false;
-    m_is_async_running = false;
     return start_result;
 }
 
 auto fakes::search::stop() -> void
 {
     ++stops;
-
-    std::vector<std::thread> threads;
     {
-        /**
-         * @brief like kommpot::deinitialize(): a held search is released and finishes.
-         */
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_stopping = true;
-        m_hold = false;
-        threads.swap(m_threads);
     }
     m_cv.notify_all();
-
-    for (auto &thread : threads)
-    {
-        if (thread.joinable())
-        {
-            thread.join();
-        }
-    }
 }
 
 auto fakes::search::find(const std::vector<kommpot::device_identification> &identifications)
     -> communications
 {
     ++find_calls;
+
+    /**
+     * @brief the regular network search asks for LAN strips at any address; the probe asks at
+     * the last known addresses.
+     */
+    const bool is_network_search = std::any_of(identifications.begin(), identifications.end(),
+        [](const kommpot::device_identification &identification) {
+            const auto *http = std::get_if<kommpot::http_device_identification>(&identification);
+            return http != nullptr && (http->address.empty() || http->address == "*");
+        });
 
     {
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -555,6 +549,13 @@ auto fakes::search::find(const std::vector<kommpot::device_identification> &iden
             m_cv.notify_all();
             m_cv.wait(lock, [this]() { return !m_hold_blocking || m_stopping; });
             --blocking_waiting;
+        }
+
+        if (is_network_search)
+        {
+            ++network_searches;
+            m_cv.notify_all();
+            m_cv.wait(lock, [this]() { return !m_hold_network || m_stopping; });
         }
     }
 
@@ -602,66 +603,6 @@ auto fakes::search::find_matching(
     return found;
 }
 
-auto fakes::search::find_async(const std::vector<kommpot::device_identification> &identifications,
-    kommpot::device_callback device_cb, kommpot::status_callback status_cb) -> void
-{
-    const std::lock_guard<std::mutex> lock(m_mutex);
-
-    /**
-     * @brief like kommpot, a search requested while another one runs is ignored silently.
-     */
-    if (m_is_async_running)
-    {
-        ++ignored_async_searches;
-        return;
-    }
-    m_is_async_running = true;
-
-    const bool skips_completion = skip_completion;
-    m_threads.emplace_back([this, identifications, device_cb, status_cb, skips_completion]() {
-        {
-            std::unique_lock<std::mutex> hold_lock(m_mutex);
-            ++async_searches;
-            m_cv.notify_all();
-            m_cv.wait(hold_lock, [this]() { return !m_hold || m_stopping; });
-        }
-
-        if (status_cb)
-        {
-            status_cb(kommpot::enumeration_status::ENUMERATING_HTTP_DEVICES);
-        }
-
-        ++find_calls;
-        auto found = find_matching(identifications);
-        if (device_cb)
-        {
-            device_cb(found);
-        }
-
-        /**
-         * @brief a search that skips its completion behaves like a kommpot search that never
-         * ends: it keeps the fake busy until stop().
-         */
-        if (skips_completion)
-        {
-            return;
-        }
-
-        if (status_cb)
-        {
-            status_cb(kommpot::enumeration_status::COMPLETED);
-        }
-
-        /**
-         * @attention like kommpot, the search ends only after it reported COMPLETED; a search
-         * requested in between is ignored. hold_after_completion() keeps that window open.
-         */
-        std::unique_lock<std::mutex> end_lock(m_mutex);
-        m_cv.wait(end_lock, [this]() { return !m_hold_after_completion || m_stopping; });
-        m_is_async_running = false;
-    });
-}
-
 auto fakes::search::hold_blocking(bool hold) -> void
 {
     {
@@ -671,26 +612,17 @@ auto fakes::search::hold_blocking(bool hold) -> void
     m_cv.notify_all();
 }
 
-auto fakes::search::hold_after_completion(bool hold) -> void
+auto fakes::search::hold_network(bool hold) -> void
 {
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
-        m_hold_after_completion = hold;
+        m_hold_network = hold;
     }
     m_cv.notify_all();
 }
 
-auto fakes::search::hold_async(bool hold) -> void
-{
-    {
-        const std::lock_guard<std::mutex> lock(m_mutex);
-        m_hold = hold;
-    }
-    m_cv.notify_all();
-}
-
-auto fakes::search::wait_for_async_searches(int count, std::chrono::milliseconds timeout) -> bool
+auto fakes::search::wait_for_network_searches(int count, std::chrono::milliseconds timeout) -> bool
 {
     std::unique_lock<std::mutex> lock(m_mutex);
-    return m_cv.wait_for(lock, timeout, [this, count]() { return async_searches >= count; });
+    return m_cv.wait_for(lock, timeout, [this, count]() { return network_searches >= count; });
 }

@@ -102,9 +102,8 @@ namespace {
             const search_callback_scope scope;
 
             /**
-             * @attention an exception must not leave an application's callback: on kommpot's
-             * thread it would skip the end of kommpot's search, and every later search would wait
-             * for it in vain.
+             * @attention an exception must not leave an application's callback: on the search
+             * thread it would end the program.
              */
             try
             {
@@ -123,11 +122,9 @@ namespace {
     }
 } // namespace
 
-device_enumerator::device_enumerator(
-    device_search &search, device_registry &registry, std::chrono::milliseconds completion_timeout)
+device_enumerator::device_enumerator(device_search &search, device_registry &registry)
     : m_search(search)
     , m_registry(registry)
-    , m_completion_timeout(completion_timeout)
 {}
 
 device_enumerator::~device_enumerator()
@@ -138,8 +135,7 @@ device_enumerator::~device_enumerator()
 auto device_enumerator::stop() -> void
 {
     /**
-     * @brief from now on no request is queued or started, and callbacks kommpot still delivers
-     * are dropped.
+     * @brief from now on no request is queued or started, and a running search delivers nothing.
      */
     {
         const std::lock_guard<std::mutex> pending_lock(m_enumeration_pending_mutex);
@@ -150,22 +146,10 @@ auto device_enumerator::stop() -> void
     }
 
     /**
-     * @brief the search thread may be blocked waiting for a kommpot completion that can no
-     * longer arrive while the core is being torn down, so the wait is cut short before joining
-     * the thread. The flag is set and the wait notified under the completion mutex, so that the
-     * search thread cannot miss the wake-up in the window between evaluating its wait predicate
-     * and actually going to sleep.
-     */
-    {
-        const std::lock_guard<std::mutex> completion_lock(m_enumeration_completion_mutex);
-        m_search_thread_abort = true;
-        m_enumeration_completion_cv.notify_all();
-    }
-
-    /**
      * @attention the thread is joined without m_search_thread_mutex held: a callback on the
      * search thread may call start(), which takes that mutex, and then returns at once since the
-     * enumerator is stopped.
+     * enumerator is stopped. The join waits for a running kommpot search, which cannot be cut
+     * short.
      */
     std::thread search_thread;
     {
@@ -179,62 +163,23 @@ auto device_enumerator::stop() -> void
     }
 
     /**
-     * @brief a blocking search, or a callback on kommpot's thread, may still be running; both
-     * reach the registry and the search layer, which are torn down after this returns.
+     * @brief a blocking search may still be running; it reaches the registry and the search
+     * layer, which are torn down after this returns.
      */
     std::unique_lock<std::mutex> pending_lock(m_enumeration_pending_mutex);
-    m_search_idle_cv.wait(
-        pending_lock, [this]() { return m_active_callbacks == 0 && !m_blocking_run; });
+    m_search_idle_cv.wait(pending_lock, [this]() { return !m_blocking_run; });
 }
 
 auto device_enumerator::resume() -> void
 {
-    {
-        const std::lock_guard<std::mutex> completion_lock(m_enumeration_completion_mutex);
-        m_search_thread_abort = false;
-
-        /**
-         * @brief the search layer was stopped and started again. stop() left no run waiting, so
-         * these writes are bookkeeping that nothing reads any more; they go with the counters.
-         */
-        m_completed_generation = m_enumeration_generation;
-        m_waiting_generation = 0;
-    }
-
     const std::lock_guard<std::mutex> pending_lock(m_enumeration_pending_mutex);
     m_is_stopped = false;
 }
 
-device_enumerator::callback_scope::callback_scope(device_enumerator &enumerator)
-    : m_enumerator(enumerator)
-    , entered(enumerator.enter_callback())
-{}
-
-device_enumerator::callback_scope::~callback_scope()
-{
-    if (entered)
-    {
-        m_enumerator.leave_callback();
-    }
-}
-
-auto device_enumerator::enter_callback() -> bool
+auto device_enumerator::is_stopped() -> bool
 {
     const std::lock_guard<std::mutex> pending_lock(m_enumeration_pending_mutex);
-    if (m_is_stopped)
-    {
-        return false;
-    }
-
-    ++m_active_callbacks;
-    return true;
-}
-
-auto device_enumerator::leave_callback() -> void
-{
-    const std::lock_guard<std::mutex> pending_lock(m_enumeration_pending_mutex);
-    --m_active_callbacks;
-    m_search_idle_cv.notify_all();
+    return m_is_stopped;
 }
 
 auto device_enumerator::run(const sokketter::device_filter &filter)
@@ -256,8 +201,6 @@ auto device_enumerator::run(const sokketter::device_filter &filter)
      * @brief only one search of the enumerator runs at a time: a blocking search waits for a
      * running background search, and a background search requested meanwhile waits for the
      * blocking one. Otherwise each would detach the strips that only the other one found.
-     * @attention a background search abandoned by the completion timeout may still run in
-     * kommpot; its found devices are dropped.
      */
     {
         std::unique_lock<std::mutex> pending_lock(m_enumeration_pending_mutex);
@@ -329,7 +272,7 @@ auto device_enumerator::run_blocking(const sokketter::device_filter &filter)
     -> std::vector<std::shared_ptr<sokketter::power_strip>>
 {
     /**
-     * @brief mirrors the asynchronous path's snapshot discipline: the (blocking, multi-second)
+     * @brief mirrors the search thread's snapshot discipline: the (blocking, multi-second)
      * network I/O runs without the database mutex held, and the mutex is taken only to read a
      * snapshot, to integrate discovered devices, and to copy the result out. Concurrent
      * lookups therefore never queue behind a network operation, and the database mutex is never
@@ -362,7 +305,7 @@ auto device_enumerator::run_blocking(const sokketter::device_filter &filter)
     /**
      * @brief the integration of discovered devices (create_and_reattach, appending under the
      * database mutex, persisting, the detach sweep and the sorted copy-out) is identical to the
-     * asynchronous path's contract, so this blocking overload delegates to
+     * search thread's contract, so this blocking overload delegates to
      * @ref new_devices_received rather than hand-rolling a second copy of that chore that would
      * have to be kept in lockstep. The callback here is not delivered concurrently, so a simple
      * capture of the result vector is enough.
@@ -449,8 +392,8 @@ auto device_enumerator::launch_search_thread_locked(
 
         /**
          * @brief the search thread stays alive for the whole enumeration (run_enumeration
-         * returns only once kommpot reported completion) and executes a request that was queued
-         * meanwhile next, so that exactly one enumeration runs at a time and no request is ever
+         * returns only once all its blocking searches ended) and executes a request that was
+         * queued meanwhile next, so that exactly one enumeration runs at a time and no request is ever
          * lost or silently swallowed.
          */
         while (true)
@@ -482,12 +425,10 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
     -> void
 {
     /**
-     * @brief identities re-attached via their last known address during this enumeration run;
-     * kept per-run and shared with the kommpot callbacks, so that the set of a new run cannot
-     * race with the one of a previous run whose kommpot enumeration thread may still be
-     * executing.
+     * @brief identities re-attached via their last known address or found during this
+     * enumeration run, so that the detach sweeps leave them connected.
      */
-    const auto handled_ids = std::make_shared<std::set<std::string>>();
+    std::set<std::string> handled_ids;
 
     /**
      * @brief stored devices of the types the request does not search for (e.g. a bus whose search
@@ -511,16 +452,6 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
         }
     }
 
-    if (searches_nothing)
-    {
-        if (request->status_cb)
-        {
-            request->status_cb(sokketter::enumeration_status::COMPLETED);
-        }
-
-        return;
-    }
-
     if (request->filter.usb)
     {
         if (request->status_cb)
@@ -534,21 +465,17 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
         const auto supported_usb_devices = power_strip_models::search_identifications(usb_filter);
 
         const auto usb_devices = m_search.find(supported_usb_devices);
-        new_devices_received(usb_devices, *handled_ids, usb_filter, request->device_cb);
 
         /**
-         * @brief the blocking kommpot USB search reports no statuses of its own, and the
-         * asynchronous ethernet path below is the only place that forwards a COMPLETED status.
-         * When the ethernet enumeration is not part of this request, report the completion here,
-         * so that the caller stops showing the enumeration feedback instead of staying stuck on
-         * the USB lookup status.
+         * @brief stop() was called during the search: its devices are dropped, since the registry
+         * is about to be closed.
          */
-        const bool ethernet_enumeration_follows = request->filter.ethernet;
-
-        if (!ethernet_enumeration_follows && request->status_cb)
+        if (is_stopped())
         {
-            request->status_cb(sokketter::enumeration_status::COMPLETED);
+            return;
         }
+
+        new_devices_received(usb_devices, handled_ids, usb_filter, request->device_cb);
     }
 
     if (request->filter.ethernet)
@@ -556,8 +483,7 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
         /**
          * @brief report that the enumeration started before the (potentially slow) last known
          * address probe, so that the caller shows feedback immediately instead of only after
-         * the probe times out. This is sokketter's own status (not a kommpot one), emitted
-         * directly on the run's status callback.
+         * the probe times out.
          */
         if (request->status_cb)
         {
@@ -578,7 +504,7 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
          */
         const auto database_snapshot = m_registry.snapshot();
 
-        if (probe_last_known_addresses(database_snapshot, eth_filter, *handled_ids))
+        if (probe_last_known_addresses(database_snapshot, eth_filter, handled_ids))
         {
             m_registry.save();
         }
@@ -586,9 +512,9 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
         /**
          * @brief stored network devices that did not answer at their last known addresses during
          * the (fast) probe are detached right away, so that a device disconnected manually shows
-         * as offline immediately instead of only after the (slow) full ethernet search completes.
+         * as offline immediately instead of only after the (slow) full network search completes.
          * A device that answered the probe - even at a different or normalized address - is
-         * already recorded in @ref handled_ids by @ref probe_last_known_addresses and is left
+         * already recorded in handled_ids by @ref probe_last_known_addresses and is left
          * connected; a device that did not answer is detached here and, if it comes back online,
          * reattached by the full search below.
          *
@@ -596,7 +522,7 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
          * as the detach sweep, so that the detached state is guaranteed to be visible in the
          * snapshot delivered to the caller.
          */
-        auto devices_copy = to_public(m_registry.detach_missing(eth_filter, *handled_ids).devices);
+        auto devices_copy = to_public(m_registry.detach_missing(eth_filter, handled_ids).devices);
 
         if (request->device_cb)
         {
@@ -613,125 +539,23 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
             request->status_cb(sokketter::enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
         }
 
+        const auto eth_devices = m_search.find(supported_eth_devices);
+
         /**
-         * @brief claim a new completion generation before scheduling the asynchronous kommpot
-         * search, so that the wait below observes the completion of this run only, and a late
-         * completion from a previous run whose wait was abandoned cannot complete this run early.
+         * @brief stop() was called during the search: its devices are dropped, since the registry
+         * is about to be closed.
          */
-        uint64_t generation = 0;
+        if (is_stopped())
         {
-            const std::lock_guard<std::mutex> completion_lock(m_enumeration_completion_mutex);
-            generation = ++m_enumeration_generation;
-            m_waiting_generation = generation;
+            return;
         }
 
-        /**
-         * @brief both callbacks run on kommpot's thread: they are counted, so that stop() waits
-         * for them, and dropped once the enumerator is stopped.
-         */
-        m_search.find_async(
-            supported_eth_devices,
-            [this, request, handled_ids, eth_filter, generation](auto communications) {
-                const callback_scope scope(*this);
-                if (!scope.entered)
-                {
-                    return;
-                }
+        new_devices_received(eth_devices, handled_ids, eth_filter, request->device_cb);
+    }
 
-                /**
-                 * @attention found devices of an abandoned search are dropped: its handled ids
-                 * are out of date, so integrating them would detach strips a later search found.
-                 */
-                {
-                    const std::lock_guard<std::mutex> completion_lock(
-                        m_enumeration_completion_mutex);
-                    if (m_waiting_generation != generation)
-                    {
-                        SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
-                            "Dropping the devices found by an abandoned device search.");
-                        return;
-                    }
-                }
-
-                new_devices_received(communications, *handled_ids, eth_filter, request->device_cb);
-            },
-            [this, request, generation](kommpot::enumeration_status status) {
-                {
-                    const callback_scope scope(*this);
-                    bool is_current = false;
-                    {
-                        const std::lock_guard<std::mutex> completion_lock(
-                            m_enumeration_completion_mutex);
-                        is_current = m_waiting_generation == generation;
-                    }
-
-                    /**
-                     * @attention an abandoned search already reported COMPLETED to the
-                     * application when its wait was given up, so its late statuses are dropped.
-                     */
-                    if (scope.entered && is_current)
-                    {
-                        new_status_received(status, request->status_cb);
-                    }
-                }
-
-                /**
-                 * @attention the completion is recorded even once the enumerator is stopped; only
-                 * the run that claimed this generation waits for it.
-                 */
-                if (status == kommpot::enumeration_status::COMPLETED)
-                {
-                    const std::lock_guard<std::mutex> completion_lock(
-                        m_enumeration_completion_mutex);
-                    m_completed_generation = std::max(m_completed_generation, generation);
-                    m_enumeration_completion_cv.notify_all();
-                }
-            });
-
-        /**
-         * @brief the kommpot enumeration is asynchronous and runs on kommpot's own thread, so
-         * the search thread waits here for its completion instead of ending early:
-         * m_search_running then covers the whole enumeration from start to finish.
-         *
-         * kommpot ignores a search requested in the short time between reporting COMPLETED and
-         * ending its search, and an ignored search never reports anything. Such a search is given
-         * up by the timeout below, and the next one runs at once.
-         *
-         * The wait is cut short when the core is being deinitialized, since the communication
-         * layers are about to be torn down and the completion might never arrive. The timeout is
-         * a last-resort safety net, so that an enumeration that never reports completion cannot
-         * wedge every later one. A wait abandoned by the timeout records its generation as
-         * finished, so no later run waits for it; if its kommpot enumeration really still runs,
-         * its found devices are dropped, and kommpot ignores the next search, which is given up
-         * after one timeout in turn.
-         */
-        bool is_abandoned = false;
-        {
-            std::unique_lock<std::mutex> completion_lock(m_enumeration_completion_mutex);
-            if (!m_enumeration_completion_cv.wait_for(
-                    completion_lock, m_completion_timeout, [this, generation]() {
-                        return m_completed_generation == generation || m_search_thread_abort;
-                    }))
-            {
-                SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
-                    "The kommpot enumeration did not report completion within {} ms, abandoning "
-                    "the wait.",
-                    m_completion_timeout.count());
-                is_abandoned = !m_search_thread_abort;
-                m_completed_generation = std::max(m_completed_generation, generation);
-            }
-
-            m_waiting_generation = 0;
-        }
-
-        /**
-         * @attention a search kommpot ignored never reports COMPLETED, so the application hears
-         * it here; the abandoned search's own statuses are dropped from now on.
-         */
-        if (is_abandoned && request->status_cb)
-        {
-            request->status_cb(sokketter::enumeration_status::COMPLETED);
-        }
+    if (request->status_cb)
+    {
+        request->status_cb(sokketter::enumeration_status::COMPLETED);
     }
 }
 
@@ -989,37 +813,4 @@ auto device_enumerator::probe_last_known_addresses(const device_registry::strips
     }
 
     return needs_save;
-}
-
-auto device_enumerator::new_status_received(
-    kommpot::enumeration_status status, const sokketter::status_callback &status_cb) -> void
-{
-    if (status_cb == nullptr)
-    {
-        return;
-    }
-
-    switch (status)
-    {
-    case kommpot::enumeration_status::ENUMERATING_USB_DEVICES: {
-        status_cb(sokketter::enumeration_status::LOOKING_FOR_NEW_USB_DEVICES);
-        break;
-    }
-    case kommpot::enumeration_status::ENUMERATING_ETHERNET_DEVICES: {
-        status_cb(sokketter::enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
-        break;
-    }
-    case kommpot::enumeration_status::ENUMERATING_HTTP_DEVICES: {
-        status_cb(sokketter::enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
-        break;
-    }
-    case kommpot::enumeration_status::COMPLETED: {
-        status_cb(sokketter::enumeration_status::COMPLETED);
-        break;
-    }
-    case kommpot::enumeration_status::UNKNOWN:
-    default: {
-        break;
-    }
-    }
 }

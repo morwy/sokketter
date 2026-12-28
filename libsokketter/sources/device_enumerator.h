@@ -9,7 +9,6 @@
 #include <third-party/kommpot/libkommpot/include/libkommpot.h>
 
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -20,8 +19,7 @@
 
 /**
  * @brief runs device searches one at a time.
- * @attention callbacks arrive on the search thread or on kommpot's thread, never under a lock. It
- * must outlive device_search::stop(), because an abandoned search may still report.
+ * @attention the callbacks of start() arrive on the search thread, never under a lock.
  */
 class device_enumerator
 {
@@ -30,13 +28,8 @@ public:
      * @brief creates an enumerator; no search runs until run() or start() is called.
      * @param search finds the devices; must outlive the enumerator.
      * @param registry receives the found strips; must outlive the enumerator.
-     * @param completion_timeout upper bound on the time the search thread waits for the
-     * asynchronous kommpot search of a run to report completion. Acts only as a last-resort
-     * safety net, so that an enumeration that never reports completion cannot wedge all later
-     * enumerations.
      */
-    device_enumerator(device_search &search, device_registry &registry,
-        std::chrono::milliseconds completion_timeout = std::chrono::minutes(5));
+    device_enumerator(device_search &search, device_registry &registry);
 
     /**
      * @brief stops the enumerator: see stop().
@@ -55,17 +48,14 @@ public:
 
     /**
      * @brief blocking enumeration: probes last known addresses, runs a full kommpot search and
-     * integrates the results into the database, exactly like the asynchronous path but executed
-     * on the caller's thread. The database mutex is never held across blocking network or device
+     * integrates the results into the database, exactly like start() but on the caller's thread. The database mutex is never held across blocking network or device
      * I/O; the probe and the device creation/reattachment run against snapshots and the database
      * mutations take the mutex only briefly.
      * @param filter the buses to search; stored strips of the other buses are detached.
      * @return the whole database sorted by name, as a copy of the device pointers that stays
      * valid independently of any concurrent enumeration.
-     * @attention waits for a running search of the enumerator first: only one runs at a time, but
-     * a background search abandoned by the completion timeout may still run in kommpot, and its
-     * found devices are dropped. Called from a
-     * search callback, it returns the known strips without searching, as waiting for the search
+     * @attention waits for a running search of the enumerator first: only one runs at a time.
+     * Called from a search callback, it returns the known strips without searching, as waiting for the search
      * that runs the callback would never end.
      */
     auto run(const sokketter::device_filter &filter = {})
@@ -82,11 +72,10 @@ public:
         sokketter::status_callback status_cb) -> void;
 
     /**
-     * @brief stops for good: drops a waiting request, ends the wait for kommpot, joins the search
-     * thread, then waits for a running run() and for callbacks still running on kommpot's thread.
-     * Afterwards start() and run() search nothing until resume() is called, and callbacks that
-     * kommpot still delivers are dropped.
-     * @attention must not be called from a search callback, which stop() would wait for.
+     * @brief stops for good: drops a waiting request, joins the search thread, then waits for a
+     * running run(). Afterwards start() and run() search nothing until resume() is called.
+     * @attention waits for a running kommpot search to end, which cannot be cut short; its found
+     * devices are dropped. Must not be called from a search callback, which stop() would wait for.
      */
     auto stop() -> void;
 
@@ -107,11 +96,6 @@ private:
      * @brief receives the found strips.
      */
     device_registry &m_registry;
-
-    /**
-     * @brief upper bound on waiting for an asynchronous search to report completion.
-     */
-    const std::chrono::milliseconds m_completion_timeout;
 
     /**
      * @brief a single device enumeration request: the filter plus the callbacks bound to the run
@@ -144,12 +128,8 @@ private:
     /**
      * @brief worker thread running the blocking device enumeration (last known address probe and
      * the kommpot search), so that the calling thread (e.g. the Qt GUI thread) returns
-     * immediately.
-     *
-     * The search thread stays alive for the whole enumeration: once the asynchronous kommpot
-     * search is scheduled, it blocks until kommpot reports completion, therefore
-     * m_search_running accurately means that an enumeration is running from start to finish, and
-     * is cleared only when the search thread has finished its last enumeration.
+     * immediately. Every search it runs is blocking, so m_search_running means that an
+     * enumeration is running from start to finish.
      */
     std::thread m_search_thread;
 
@@ -186,8 +166,8 @@ private:
     bool m_blocking_run = false;
 
     /**
-     * @brief signalled whenever a search or a callback ends, so that a waiting run() can start
-     * and stop() can return.
+     * @brief signalled whenever a search ends, so that a waiting run() can start and stop() can
+     * return.
      */
     std::condition_variable m_search_idle_cv;
 
@@ -195,54 +175,6 @@ private:
      * @brief set by stop(), cleared by resume(); guarded by m_enumeration_pending_mutex.
      */
     bool m_is_stopped = false;
-
-    /**
-     * @brief the callbacks running on kommpot's thread; guarded by m_enumeration_pending_mutex.
-     */
-    int m_active_callbacks = 0;
-
-    /**
-     * @brief guards the generations and the wait on m_enumeration_completion_cv.
-     */
-    std::mutex m_enumeration_completion_mutex;
-
-    /**
-     * @brief completion signal of the asynchronous kommpot search of the current enumeration run.
-     * The search thread blocks on m_enumeration_completion_cv until the current run's status
-     * callback reports COMPLETED, so that it cannot finish (and clear m_search_running) while
-     * kommpot is still enumerating.
-     *
-     * Completions are tagged with a generation: every run claims a new m_enumeration_generation
-     * before scheduling its kommpot search, and that search's COMPLETED callback records the
-     * generation into m_completed_generation. A late completion from a run whose wait was
-     * abandoned (by the timeout or a shutdown abort) is therefore inert: it cannot make a later
-     * run believe its own enumeration finished when that later run's kommpot search was rejected
-     * by kommpot's overlapping-enumeration guard and never reports completion of its own.
-     */
-    std::condition_variable m_enumeration_completion_cv;
-
-    /**
-     * @brief the generation the current run claimed.
-     */
-    uint64_t m_enumeration_generation = 0;
-
-    /**
-     * @brief the generation of the latest run whose search reported COMPLETED, or whose wait was
-     * given up by the completion timeout. Only the run that claimed a generation waits for it.
-     */
-    uint64_t m_completed_generation = 0;
-
-    /**
-     * @brief the generation whose completion the search thread waits for; 0 while it waits for
-     * none. Found devices of any other generation belong to an abandoned search and are dropped.
-     */
-    uint64_t m_waiting_generation = 0;
-
-    /**
-     * @brief set by stop() to make the search thread give up waiting for a kommpot
-     * completion that would never arrive, so that joining it during shutdown cannot hang.
-     */
-    std::atomic_bool m_search_thread_abort = false;
 
     /**
      * @brief the blocking search of run(), once no other search runs.
@@ -253,55 +185,10 @@ private:
         -> std::vector<std::shared_ptr<sokketter::power_strip>>;
 
     /**
-     * @brief counts a callback on kommpot's thread for as long as it lives; see enter_callback().
+     * @brief whether stop() was called and resume() not yet.
+     * @return true while the enumerator is stopped.
      */
-    class callback_scope
-    {
-    public:
-        /**
-         * @brief enters the callback.
-         * @param enumerator the enumerator the callback belongs to.
-         */
-        explicit callback_scope(device_enumerator &enumerator);
-
-        /**
-         * @brief leaves the callback, if it was entered.
-         */
-        ~callback_scope();
-
-        /**
-         * @brief not copyable: the callback is left once.
-         */
-        callback_scope(const callback_scope &) = delete;
-
-        /**
-         * @brief not copyable: the callback is left once.
-         */
-        auto operator=(const callback_scope &) -> callback_scope & = delete;
-
-    private:
-        /**
-         * @brief the enumerator the callback belongs to.
-         */
-        device_enumerator &m_enumerator;
-
-    public:
-        /**
-         * @brief whether the callback may run; false once the enumerator is stopped.
-         */
-        const bool entered;
-    };
-
-    /**
-     * @brief counts a callback on kommpot's thread as running, unless the enumerator is stopped.
-     * @return true if the callback may run; it must then call leave_callback() when it ends.
-     */
-    auto enter_callback() -> bool;
-
-    /**
-     * @brief ends a callback counted by enter_callback().
-     */
-    auto leave_callback() -> void;
+    auto is_stopped() -> bool;
 
     /**
      * @brief ends the blocking search of run(), and starts a background search that was requested
@@ -318,14 +205,10 @@ private:
         -> void;
 
     /**
-     * @brief runs one full enumeration synchronously on the search thread: the blocking USB
-     * enumeration, the last known address probe, and the asynchronous kommpot ethernet search,
-     * whose completion is waited for, so that this function returns only when the whole
-     * enumeration is really over.
-     *
-     * @param request the request (filter plus run callbacks) to execute. Held by shared pointer,
-     * so that the run context outlives the kommpot callbacks even when the search thread returns
-     * early during a shutdown abort.
+     * @brief runs one full enumeration on the search thread: the USB search, the last known
+     * address probe and the network search, all blocking, so that this function returns only
+     * when the whole enumeration is over.
+     * @param request the request (filter plus run callbacks) to execute.
      */
     auto run_enumeration(const std::shared_ptr<const enumeration_request> &request) -> void;
 
@@ -391,15 +274,6 @@ private:
         std::vector<std::shared_ptr<kommpot::device_communication>> communications,
         std::set<std::string> &handled_ids, const sokketter::device_filter &searched,
         const sokketter::device_callback &device_cb) -> void;
-
-    /**
-     * @brief processes a status reported by an enumeration.
-     *
-     * @param status the status reported by kommpot.
-     * @param status_cb the callback bound to the enumeration run the status belongs to.
-     */
-    auto new_status_received(
-        kommpot::enumeration_status status, const sokketter::status_callback &status_cb) -> void;
 };
 
 #endif // DEVICE_ENUMERATOR_H

@@ -358,7 +358,7 @@ namespace {
          */
         auto TearDown() -> void override
         {
-            search.hold_async(false);
+            search.hold_network(false);
             search.hold_blocking(false);
             enumerator.stop();
             search.stop();
@@ -516,7 +516,7 @@ TEST_F(registry_concurrency_test, a_strip_detached_by_a_search_closes_outside_th
  */
 TEST_F(search_concurrency_test, a_blocking_search_waits_for_a_background_search)
 {
-    search.hold_async(true);
+    search.hold_network(true);
 
     test_support::signal completed;
     enumerator.start(ethernet_only(), nullptr, [&completed](sokketter::enumeration_status status) {
@@ -525,7 +525,7 @@ TEST_F(search_concurrency_test, a_blocking_search_waits_for_a_background_search)
             completed.raise();
         }
     });
-    ASSERT_TRUE(search.wait_for_async_searches(1));
+    ASSERT_TRUE(search.wait_for_network_searches(1));
 
     const int finds_before = search.find_calls;
     std::thread blocking([this]() { (void)enumerator.run(ethernet_only()); });
@@ -533,7 +533,7 @@ TEST_F(search_concurrency_test, a_blocking_search_waits_for_a_background_search)
     std::this_thread::sleep_for(200ms);
     EXPECT_EQ(search.find_calls, finds_before);
 
-    search.hold_async(false);
+    search.hold_network(false);
     blocking.join();
 
     EXPECT_TRUE(completed.wait());
@@ -561,13 +561,16 @@ TEST_F(search_concurrency_test, a_background_search_requested_during_a_blocking_
     });
 
     std::this_thread::sleep_for(100ms);
-    EXPECT_EQ(search.async_searches, 0);
+    EXPECT_EQ(search.network_searches, 0);
 
     search.hold_blocking(false);
     blocking.join();
 
+    /**
+     * @brief the blocking search's own network search, then the background one.
+     */
     EXPECT_TRUE(completed.wait());
-    EXPECT_EQ(search.async_searches, 1);
+    EXPECT_EQ(search.network_searches, 2);
 }
 
 /**

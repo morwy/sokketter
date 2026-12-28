@@ -222,14 +222,13 @@ namespace fakes {
     /**
      * @brief device search over simulated hosts, standing in for kommpot.
      *
-     * Asynchronous searches run on a thread of their own, like kommpot's, and can be held at their
-     * start to simulate a slow network.
+     * The regular network search can be held at its start to simulate a slow network.
      */
     class search : public device_search
     {
     public:
         /**
-         * @brief releases held searches and joins their threads.
+         * @brief releases held searches.
          */
         ~search() override;
 
@@ -240,8 +239,7 @@ namespace fakes {
         auto start() -> bool override;
 
         /**
-         * @brief like kommpot::deinitialize(): releases held searches and waits for them; blocking
-         * searches are released too.
+         * @brief releases held searches.
          */
         auto stop() -> void override;
 
@@ -252,16 +250,6 @@ namespace fakes {
          */
         auto find(const std::vector<kommpot::device_identification> &identifications)
             -> communications override;
-
-        /**
-         * @brief finds the matching strips on a thread of its own.
-         * @param identifications what to search for.
-         * @param device_cb receives the connections to the matching strips.
-         * @param status_cb receives COMPLETED, unless skip_completion was set.
-         */
-        auto find_async(const std::vector<kommpot::device_identification> &identifications,
-            kommpot::device_callback device_cb, kommpot::status_callback status_cb)
-            -> void override;
 
         /**
          * @brief the simulated USB strips.
@@ -289,15 +277,10 @@ namespace fakes {
         std::atomic_int stops = 0;
 
         /**
-         * @brief the number of find_async() calls that searched.
+         * @brief the number of regular network searches started: find() calls for LAN strips at
+         * any address, unlike the probe of the last known addresses.
          */
-        std::atomic_int async_searches = 0;
-
-        /**
-         * @brief the number of find_async() calls ignored, as kommpot does, because another one
-         * was still running.
-         */
-        std::atomic_int ignored_async_searches = 0;
+        std::atomic_int network_searches = 0;
 
         /**
          * @brief the number of find() calls.
@@ -305,18 +288,18 @@ namespace fakes {
         std::atomic_int find_calls = 0;
 
         /**
-         * @brief holds or releases the asynchronous searches.
-         * @param hold while true, an asynchronous search waits before it reports anything.
+         * @brief holds or releases the regular network searches.
+         * @param hold while true, a regular network search waits before it searches.
          */
-        auto hold_async(bool hold) -> void;
+        auto hold_network(bool hold) -> void;
 
         /**
-         * @brief waits until this many asynchronous searches have started.
-         * @param count the number of find_async() calls to wait for.
+         * @brief waits until this many regular network searches have started.
+         * @param count the number of network searches to wait for.
          * @param timeout how long to wait at most.
          * @return true if the searches started in time.
          */
-        auto wait_for_async_searches(
+        auto wait_for_network_searches(
             int count, std::chrono::milliseconds timeout = std::chrono::seconds(10)) -> bool;
 
         /**
@@ -330,22 +313,9 @@ namespace fakes {
          */
         std::atomic_int blocking_waiting = 0;
 
-        /**
-         * @brief searches scheduled while this is set never report COMPLETED, and keep the fake
-         * busy until stop(), like a kommpot search that never ends.
-         */
-        std::atomic_bool skip_completion = false;
-
-        /**
-         * @brief while set, a search that reported COMPLETED does not end yet, so that a search
-         * requested meanwhile is ignored, as kommpot does in that short window.
-         * @param hold true to keep searches from ending; false to let them end.
-         */
-        auto hold_after_completion(bool hold) -> void;
-
     private:
         /**
-         * @brief guards the holds, the stopping flag and the threads.
+         * @brief guards the holds and the stopping flag.
          */
         std::mutex m_mutex;
 
@@ -355,24 +325,15 @@ namespace fakes {
         std::condition_variable m_cv;
 
         /**
-         * @brief true while asynchronous searches are held.
+         * @brief true while regular network searches are held.
          */
-        bool m_hold = false;
+        bool m_hold_network = false;
 
         /**
          * @brief true while blocking searches are held.
          */
         bool m_hold_blocking = false;
 
-        /**
-         * @brief true while an asynchronous search runs; guarded by m_mutex.
-         */
-        bool m_is_async_running = false;
-
-        /**
-         * @brief set by hold_after_completion().
-         */
-        bool m_hold_after_completion = false;
 
         /**
          * @brief finds the present simulated strips that match, without counting or holding.
@@ -386,11 +347,6 @@ namespace fakes {
          * @brief true once stop() released the held searches.
          */
         bool m_stopping = false;
-
-        /**
-         * @brief the threads of the asynchronous searches.
-         */
-        std::vector<std::thread> m_threads;
     };
 } // namespace fakes
 

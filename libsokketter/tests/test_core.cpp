@@ -469,6 +469,7 @@ TEST_F(core_test, a_background_search_with_both_buses_off_still_reports)
     add_lan(LAN_ID, "192.168.1.20");
     start_core();
     core->enumerator().run({});
+    const int finds_before = search.find_calls;
 
     search_run run;
     core->enumerator().start(nothing(), run.device_cb(), run.status_cb());
@@ -476,7 +477,7 @@ TEST_F(core_test, a_background_search_with_both_buses_off_still_reports)
 
     EXPECT_EQ(ids_of(run.last_delivery()), (std::vector<std::string>{LAN_ID}));
     EXPECT_FALSE(core->registry().find(LAN_ID)->is_connected());
-    EXPECT_EQ(search.async_searches, 0);
+    EXPECT_EQ(search.find_calls, finds_before);
 }
 
 TEST_F(core_test, a_background_search_reports_its_progress)
@@ -504,41 +505,43 @@ TEST_F(core_test, the_latest_waiting_request_wins)
     add_lan(LAN_ID, "192.168.1.20");
     start_core();
 
-    search.hold_async(true);
+    search.hold_network(true);
 
     search_run first;
     search_run skipped;
     search_run latest;
     core->enumerator().start(ethernet_only(), first.device_cb(), first.status_cb());
-    ASSERT_TRUE(search.wait_for_async_searches(1));
+    ASSERT_TRUE(search.wait_for_network_searches(1));
 
     core->enumerator().start(ethernet_only(), skipped.device_cb(), skipped.status_cb());
     core->enumerator().start(ethernet_only(), latest.device_cb(), latest.status_cb());
 
-    search.hold_async(false);
+    search.hold_network(false);
 
     ASSERT_TRUE(first.completed.wait());
     ASSERT_TRUE(latest.completed.wait());
     EXPECT_EQ(skipped.status_count(), 0u);
-    EXPECT_EQ(search.async_searches, 2);
+    EXPECT_EQ(search.network_searches, 2);
 }
 
 TEST_F(core_test, a_search_still_running_at_shutdown_changes_nothing)
 {
     start_core();
     add_lan(LAN_ID, "192.168.1.20");
-    search.hold_async(true);
+    search.hold_network(true);
 
     search_run run;
     core->enumerator().start(ethernet_only(), run.device_cb(), run.status_cb());
-    ASSERT_TRUE(search.wait_for_async_searches(1));
+    ASSERT_TRUE(search.wait_for_network_searches(1));
 
     /**
-     * @brief returns although the search did not finish; once shutdown began, its late result is
-     * dropped instead of reaching a registry that is being closed. The strip is found again by the
-     * next session's search.
+     * @brief shutdown waits for the running search, then drops its result instead of handing it
+     * to a registry that is being closed. The strip is found again by the next session's search.
      */
-    stop_core();
+    std::thread stopping([this]() { stop_core(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    search.hold_network(false);
+    stopping.join();
 
     EXPECT_TRUE(stored_entry(LAN_ID).is_null());
 }
