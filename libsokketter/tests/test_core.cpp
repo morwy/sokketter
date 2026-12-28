@@ -599,15 +599,33 @@ TEST_F(core_test, a_file_that_cannot_be_parsed_is_left_as_it_is)
     EXPECT_TRUE(corrupt_copies(storage.database_path()).empty());
 }
 
+TEST_F(core_test, a_file_without_data_is_replaced)
+{
+    for (const auto &content : {std::string(), std::string("  \r\n"), std::string(64, '\0')})
+    {
+        storage.write_database(content);
+        start_core();
+
+        add_usb();
+        EXPECT_EQ(core->enumerator().run(usb_only()).size(), 1u);
+        stop_core();
+
+        EXPECT_EQ(storage.read_database().size(), 1u);
+        EXPECT_TRUE(corrupt_copies(storage.database_path()).empty());
+        storage.write_database("[]");
+        search.usb_hosts.clear();
+    }
+}
+
 TEST_F(core_test, an_unreadable_entry_is_copied_only_once)
 {
     const std::string content =
         R"([{"type": "GEMBIRD-SIS-PM", "id": "cc:dd", "name": 5, "description": "",)"
         R"( "sockets": [{"name": "x"}, {"name": "y"}, {"name": "z"}, {"name": "w"}]}])";
 
+    storage.write_database(content);
     for (int start = 0; start < 3; ++start)
     {
-        storage.write_database(content);
         start_core();
         stop_core();
     }
@@ -630,6 +648,7 @@ TEST_F(core_test, an_unreadable_entry_drops_only_itself)
     const auto strips = core->registry().snapshot();
     ASSERT_EQ(strips.size(), 1u);
     EXPECT_EQ(strips[0]->id(), "aa:bb");
+    EXPECT_TRUE(core->registry().save());
     stop_core();
 
     const auto copies = corrupt_copies(storage.database_path());
@@ -639,6 +658,23 @@ TEST_F(core_test, an_unreadable_entry_drops_only_itself)
     const auto stored = storage.read_database();
     ASSERT_EQ(stored.size(), 1u);
     EXPECT_EQ(stored[0].value("name", ""), "Kept");
+}
+
+TEST_F(core_test, a_session_without_changes_leaves_the_file_as_it_is)
+{
+    const std::string content =
+        R"([{"type": "GEMBIRD-SIS-PM", "id": "aa:bb", "name": "Kept", "description": "",)"
+        R"( "sockets": [{"name": "x"}, {"name": "y"}, {"name": "z"}, {"name": "w"}],)"
+        R"( "unknown-field": 1}, {"type": "NO-SUCH-MODEL", "id": "cc:dd"}])";
+    storage.write_database(content);
+    start_core();
+    EXPECT_TRUE(core->deinitialize());
+    core.reset();
+
+    std::ifstream file(storage.database_path(), std::ios::binary);
+    const std::string stored(
+        (std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(stored, content);
 }
 
 TEST_F(core_test, a_readable_file_is_not_copied)

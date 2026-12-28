@@ -1493,8 +1493,8 @@ class CliTests:
 
     def test_cli_hw_17(self) -> None:
         """
-        @brief CLI-HW-17: corrupt devices.json. The CLI logs an error and starts with a usable
-        (empty) database instead of crashing.
+        @brief CLI-HW-17: corrupt devices.json. The CLI runs the command, warns that the file could
+        not be read and leaves it unchanged instead of crashing or replacing it.
         """
         database_file = os.path.join(self.storage_path, "devices.json")
 
@@ -1513,9 +1513,12 @@ class CliTests:
             self.__expect_exit(result, 0, "corrupted database startup")
             self.__expect_in(
                 result.stderr,
-                "Starting with an empty database",
+                "could not be read, so it was left unchanged",
                 "corrupted database startup",
             )
+            with open(file=database_file, mode="r", encoding="utf-8") as file:
+                if file.read() != "{corrupted device database!!!":
+                    raise AssertionError("corrupted database startup: the file was changed")
         finally:
             if os.path.exists(backup_file):
                 os.replace(backup_file, database_file)

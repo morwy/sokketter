@@ -1017,7 +1017,7 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
 
                 /**
                  * @brief a login that worked but could not be saved still counts as a success for
-                 * this session; the label below says that it is not kept.
+                 * this session; a dialog below says that it is not saved yet.
                  */
                 return *outcome == sokketter::operation_result::OK ||
                        *outcome == sokketter::operation_result::NOT_SAVED;
@@ -1041,16 +1041,24 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
                 {
                     SPDLOG_LOGGER_INFO(APP_LOGGER, "Authentication successful.");
 
-                    m_ui->authentication_status_label->setText(
-                        *outcome == sokketter::operation_result::NOT_SAVED
-                            ? "Authentication succeed, but the password could not be saved and "
-                              "is kept only until the app is closed."
-                            : "Authentication succeed!");
+                    m_ui->authentication_status_label->setText("Authentication succeed!");
 
                     const int &index = m_ui->stackedWidget->indexOf(m_ui->socket_list_page);
                     m_ui->stackedWidget->setCurrentIndex(index);
 
                     repopulate_socket_list();
+
+                    /**
+                     * @attention the warning is a dialog: the status label is on the login page,
+                     * which is left right here.
+                     */
+                    if (*outcome == sokketter::operation_result::NOT_SAVED)
+                    {
+                        QMessageBox::warning(this, "Password not saved",
+                            "The device accepted the password, but it could not be saved yet. It "
+                            "is saved with the next change that can be saved, and asked for again "
+                            "if the app is closed before that.");
+                    }
                 }
                 else
                 {

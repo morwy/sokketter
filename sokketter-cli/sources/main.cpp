@@ -39,15 +39,14 @@ auto main(int argc, char *argv[]) -> int
     }
 
     /**
-     * @attention a session whose device list could not be saved, or whose devices.json could not
-     * be read, fails: changes made by the command are not kept.
+     * @attention a session whose devices.json could not be read only warns: the command itself
+     * ran, and a command with a lasting change already failed when its change was not saved.
      */
     if (!sokketter::deinitialize())
     {
-        std::cerr << "The device list could not be saved to '"
+        std::cerr << "Warning: the device list '"
                   << (sokketter::storage_path() / "devices.json").string()
-                  << "'; changes made by this command are not kept." << std::endl;
-        return_code = EXIT_FAILURE;
+                  << "' could not be read, so it was left unchanged." << std::endl;
     }
 
     return return_code;

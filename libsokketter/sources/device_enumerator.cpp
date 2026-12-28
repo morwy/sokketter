@@ -236,31 +236,6 @@ auto device_enumerator::leave_callback() -> void
     m_search_idle_cv.notify_all();
 }
 
-auto device_enumerator::wait_for_earlier_searches() -> bool
-{
-    std::unique_lock<std::mutex> completion_lock(m_enumeration_completion_mutex);
-    const bool is_idle =
-        m_enumeration_completion_cv.wait_for(completion_lock, m_completion_timeout, [this]() {
-            return m_completed_generation == m_enumeration_generation || m_search_thread_abort;
-        });
-
-    if (!is_idle)
-    {
-        /**
-         * @attention kommpot ignores a search requested in the short time between reporting
-         * COMPLETED and ending its search, and an ignored search never completes. It is therefore
-         * given up as finished here, so that the next search runs instead of waiting for it
-         * forever; a search that really still runs makes the next one wait again.
-         */
-        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
-            "An earlier device search is still running after {} ms; it is given up.",
-            m_completion_timeout.count());
-        m_completed_generation = m_enumeration_generation;
-    }
-
-    return !m_search_thread_abort;
-}
-
 auto device_enumerator::run(const sokketter::device_filter &filter)
     -> std::vector<std::shared_ptr<sokketter::power_strip>>
 {
@@ -376,12 +351,6 @@ auto device_enumerator::run_blocking(const sokketter::device_filter &filter)
     const auto supported_devices = power_strip_models::search_identifications(filter);
 
     SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "Supported devices: {}.", supported_devices.size());
-
-    /**
-     * @attention a search abandoned by the completion timeout may still run in kommpot; this one
-     * waits for it, so that both never run at the same time.
-     */
-    (void)wait_for_earlier_searches();
 
     auto communications = m_search.find(supported_devices);
 
@@ -604,21 +573,6 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
          * the database mutex, instead of holding that mutex across the (multi-second) probe
          * and stalling concurrent lookups.
          */
-        /**
-         * @attention kommpot ignores a search while an earlier one runs, so a search abandoned by
-         * the completion timeout is waited for first, before the probe, so that kommpot has ended
-         * it by the time the search below starts. If it still runs, this run's network search is
-         * skipped rather than silently ignored by kommpot.
-         */
-        if (!wait_for_earlier_searches())
-        {
-            if (!m_search_thread_abort && request->status_cb)
-            {
-                request->status_cb(sokketter::enumeration_status::COMPLETED);
-            }
-            return;
-        }
-
         const auto database_snapshot = m_registry.snapshot();
 
         if (probe_last_known_addresses(database_snapshot, eth_filter, *handled_ids))
@@ -726,7 +680,7 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
                 {
                     const std::lock_guard<std::mutex> completion_lock(
                         m_enumeration_completion_mutex);
-                    m_completed_generation = generation;
+                    m_completed_generation = std::max(m_completed_generation, generation);
                     m_enumeration_completion_cv.notify_all();
                 }
             });
@@ -736,18 +690,17 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
          * the search thread waits here for its completion instead of ending early:
          * m_search_running then covers the whole enumeration from start to finish.
          *
-         * This also prevents a rerun of a debounced request from being swallowed by kommpot's
-         * overlapping-enumeration guard: kommpot only releases that guard a few instructions
-         * after delivering the completion status, while re-entering this point takes orders of
-         * magnitude longer (the completion wait wake-up plus the last known address probe, which
-         * always runs before the next kommpot search).
+         * kommpot ignores a search requested in the short time between reporting COMPLETED and
+         * ending its search, and an ignored search never reports anything. Such a search is given
+         * up by the timeout below, and the next one runs at once.
          *
          * The wait is cut short when the core is being deinitialized, since the communication
          * layers are about to be torn down and the completion might never arrive. The timeout is
          * a last-resort safety net, so that an enumeration that never reports completion cannot
-         * wedge every later one. A wait abandoned by the timeout leaves the kommpot enumeration
-         * running: its found devices are dropped, and the next run waits for its completion
-         * before it searches.
+         * wedge every later one. A wait abandoned by the timeout records its generation as
+         * finished, so no later run waits for it; if its kommpot enumeration really still runs,
+         * its found devices are dropped, and kommpot ignores the next search, which is given up
+         * after one timeout in turn.
          */
         bool is_abandoned = false;
         {
@@ -762,6 +715,7 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
                     "the wait.",
                     m_completion_timeout.count());
                 is_abandoned = !m_search_thread_abort;
+                m_completed_generation = std::max(m_completed_generation, generation);
             }
 
             m_waiting_generation = 0;

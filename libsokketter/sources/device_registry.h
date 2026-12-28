@@ -51,11 +51,13 @@ public:
     auto open() -> bool;
 
     /**
-     * @brief saves, then forgets all strips.
+     * @brief forgets all strips, without saving.
      *
-     * The registry is closed afterwards: it saves nothing until it is opened again.
+     * Every lasting change was saved when it was made. The registry is closed afterwards: it
+     * saves nothing until it is opened again.
      *
-     * @return true if the strips were saved.
+     * @return true if the registry was open; false if devices.json could not be read in this
+     * session, so that no change of the session was kept.
      */
     auto close() -> bool;
 

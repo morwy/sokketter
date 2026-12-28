@@ -225,9 +225,8 @@ private:
     uint64_t m_enumeration_generation = 0;
 
     /**
-     * @brief the generation of the latest run whose search reported COMPLETED.
-     * @attention kommpot runs one search at a time and ignores a new one meanwhile, so a search
-     * of kommpot is still running while this is behind m_enumeration_generation.
+     * @brief the generation of the latest run whose search reported COMPLETED, or whose wait was
+     * given up by the completion timeout; it never moves backwards.
      */
     uint64_t m_completed_generation = 0;
 
@@ -301,14 +300,6 @@ private:
      * @brief ends a callback counted by enter_callback().
      */
     auto leave_callback() -> void;
-
-    /**
-     * @brief waits until kommpot finished the searches of earlier runs, as it ignores a new one
-     * while one is running.
-     * @return true if none is running; false if one still runs after the completion timeout, or
-     * stop() was called.
-     */
-    auto wait_for_earlier_searches() -> bool;
 
     /**
      * @brief ends the blocking search of run(), and starts a background search that was requested

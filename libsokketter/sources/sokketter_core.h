@@ -78,9 +78,10 @@ public:
     auto initialize() -> bool;
 
     /**
-     * @brief stops the update check and the enumerator, saves and closes the registry, stops the
-     * device search and logging, in this order.
-     * @return true if the registry was saved.
+     * @brief stops the update check and the enumerator, closes the registry, stops the device
+     * search and logging, in this order.
+     * @return true if the registry was open; false if devices.json could not be read in this
+     * session.
      */
     auto deinitialize() -> bool;
 

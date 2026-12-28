@@ -126,35 +126,51 @@ TEST_F(enumerator_test, late_results_of_an_abandoned_search_are_dropped)
     search.stop();
 }
 
-TEST_F(enumerator_test, the_next_search_waits_for_an_abandoned_one)
+TEST_F(enumerator_test, a_search_during_an_abandoned_one_costs_one_timeout)
 {
-    constexpr auto timeout = 2s;
-    test_support::signal completed;
-    device_enumerator enumerator(search, registry, 300ms);
+    constexpr std::chrono::milliseconds completion_timeout = 1000ms;
+    test_support::signal second_completed;
+    test_support::signal third_completed;
+    device_enumerator enumerator(search, registry, completion_timeout);
+    auto on_completed = [](test_support::signal &signal) {
+        return [&signal](sokketter::enumeration_status status) {
+            if (status == sokketter::enumeration_status::COMPLETED)
+            {
+                signal.raise();
+            }
+        };
+    };
 
+    /**
+     * @brief the first search still runs in kommpot after its wait was given up.
+     */
     search.hold_async(true);
     enumerator.start(ethernet_only(), nullptr, nullptr);
     EXPECT_TRUE(search.wait_for_async_searches(1));
-    std::this_thread::sleep_for(600ms);
-
-    enumerator.start(ethernet_only(), nullptr, [&completed](sokketter::enumeration_status status) {
-        if (status == sokketter::enumeration_status::COMPLETED)
-        {
-            completed.raise();
-        }
-    });
+    std::this_thread::sleep_for(completion_timeout + 300ms);
 
     /**
-     * @brief without the wait, kommpot would ignore the second search and it would find nothing.
+     * @brief kommpot ignores the second search, which is given up after one timeout, not two.
      */
-    std::this_thread::sleep_for(100ms);
-    EXPECT_EQ(search.async_searches, 1);
+    const auto second_started = std::chrono::steady_clock::now();
+    enumerator.start(ethernet_only(), nullptr, on_completed(second_completed));
+    ASSERT_TRUE(second_completed.wait(3 * completion_timeout));
+    EXPECT_LT(std::chrono::steady_clock::now() - second_started, completion_timeout * 3 / 2);
+    EXPECT_EQ(search.ignored_async_searches, 1);
 
+    /**
+     * @brief the late devices of the first search are dropped; once it ended, the next search
+     * runs at once and finds them.
+     */
     search.hold_async(false);
-    EXPECT_TRUE(completed.wait(timeout));
+    std::this_thread::sleep_for(300ms);
+    EXPECT_EQ(registry.snapshot().size(), 0u);
 
+    const auto third_started = std::chrono::steady_clock::now();
+    enumerator.start(ethernet_only(), nullptr, on_completed(third_completed));
+    ASSERT_TRUE(third_completed.wait(3 * completion_timeout));
+    EXPECT_LT(std::chrono::steady_clock::now() - third_started, completion_timeout / 2);
     EXPECT_EQ(search.async_searches, 2);
-    EXPECT_EQ(search.ignored_async_searches, 0);
     EXPECT_EQ(registry.snapshot().size(), 1u);
 
     enumerator.stop();
@@ -163,11 +179,12 @@ TEST_F(enumerator_test, the_next_search_waits_for_an_abandoned_one)
 
 TEST_F(enumerator_test, a_search_kommpot_ignored_does_not_stop_later_searches)
 {
+    constexpr std::chrono::milliseconds completion_timeout = 1000ms;
     std::atomic_int completions = 0;
     test_support::signal first_completed;
     test_support::signal second_completed;
     test_support::signal third_completed;
-    device_enumerator enumerator(search, registry, 300ms);
+    device_enumerator enumerator(search, registry, completion_timeout);
     auto counting = [&]() {
         return [&](sokketter::enumeration_status status) {
             if (status != sokketter::enumeration_status::COMPLETED)
@@ -193,15 +210,18 @@ TEST_F(enumerator_test, a_search_kommpot_ignored_does_not_stop_later_searches)
     (void)registry.forget(registry.snapshot().front());
 
     enumerator.start(ethernet_only(), nullptr, counting());
-    EXPECT_TRUE(second_completed.wait());
+    ASSERT_TRUE(second_completed.wait(3 * completion_timeout));
     EXPECT_EQ(search.ignored_async_searches, 1);
     search.hold_after_completion(false);
 
     /**
-     * @brief the ignored search is given up, and the next one searches again.
+     * @brief the ignored search is given up, and the next one searches again at once instead of
+     * waiting another timeout for it.
      */
+    const auto third_started = std::chrono::steady_clock::now();
     enumerator.start(ethernet_only(), nullptr, counting());
-    EXPECT_TRUE(third_completed.wait());
+    ASSERT_TRUE(third_completed.wait(3 * completion_timeout));
+    EXPECT_LT(std::chrono::steady_clock::now() - third_started, completion_timeout / 2);
     EXPECT_EQ(search.async_searches, 2);
     EXPECT_EQ(registry.snapshot().size(), 1u);
 

@@ -69,19 +69,19 @@ auto sokketter_core::deinitialize() -> bool
 
     /**
      * @brief once the enumerator is stopped, no search and no search callback runs anymore, so
-     * the registry can be saved and closed. Closing it retires the strips and releases their
+     * the registry can be closed. Closing it retires the strips and releases their
      * connections while the search layer that made them still runs; the search layer is torn
      * down last.
      */
     m_enumerator.stop();
 
-    const bool is_saved = m_registry.close();
+    const bool was_open = m_registry.close();
 
     m_search.stop();
 
     m_logging.stop();
 
-    return is_saved;
+    return was_open;
 }
 
 auto sokketter_core::logging() -> logging_session &

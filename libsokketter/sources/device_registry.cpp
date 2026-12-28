@@ -55,9 +55,11 @@ auto device_registry::close() -> bool
 {
     const std::lock_guard<std::mutex> write_lock(m_write_mutex);
 
-    std::optional<std::vector<stored_power_strip>> records;
+    bool was_open = false;
 
     /**
+     * @attention nothing is saved here: every lasting change is saved when it is made, so a
+     * session that only read the strips never rewrites devices.json.
      * @attention the strips are destroyed after both locks are released, so that closing their
      * connections never runs under the list's mutex.
      */
@@ -66,7 +68,7 @@ auto device_registry::close() -> bool
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
 
-        records = records_locked();
+        was_open = m_is_open;
 
         SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "Releasing device database resources.");
 
@@ -83,7 +85,7 @@ auto device_registry::close() -> bool
         }
     }
 
-    return records.has_value() && database_storage::save(*records);
+    return was_open;
 }
 
 auto device_registry::save() -> bool

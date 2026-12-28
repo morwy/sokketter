@@ -233,6 +233,19 @@ auto database_storage::load() -> std::optional<std::vector<stored_power_strip>>
         }
     }
 
+    /**
+     * @attention a file of only whitespace or zero bytes holds no data: it is what an interrupted
+     * write or a power loss leaves behind, so it is treated like a missing file and replaced by
+     * the next save instead of blocking every save.
+     */
+    if (content.find_first_not_of(std::string(" \t\r\n\0", 5)) == std::string::npos)
+    {
+        SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
+            "The device database file '{}' holds no data, starting with an empty device list.",
+            path().string());
+        return records;
+    }
+
     const auto j = nlohmann::json::parse(content, nullptr, false);
     if (j.is_discarded() || !j.is_array())
     {

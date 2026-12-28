@@ -34,11 +34,12 @@ namespace sokketter {
     /**
      * @brief deinitializes sokketter library.
      *
-     * Stops the device search and the update check, saves the stored power strips and stops
-     * logging.
+     * Stops the device search and the update check, releases the power strips and stops logging.
+     * Nothing is saved here: every lasting change is saved when it is made, and reports
+     * NOT_SAVED at once if it cannot be.
      *
-     * @return true if the stored power strips were saved; false if they could not be written, or
-     * devices.json could not be read in this session, so that it was left as it was.
+     * @return true unless devices.json could not be read in this session, so that it was left as
+     * it was and no change of the session was kept.
      * @attention This function should be called after all other functions of the library, and
      * never from a search callback, which it waits for.
      * @attention strips an application still holds report FORGOTTEN afterwards.
@@ -364,7 +365,10 @@ namespace sokketter {
         NOT_SUPPORTED = 7,
 
         /**
-         * @brief the change took effect, but could not be written to the storage.
+         * @brief the change took effect, but could not be written to the storage yet.
+         *
+         * The change stays in memory: it is written with the next change of any strip that can
+         * be saved, and lost when the process ends without one.
          */
         NOT_SAVED = 8,
 
@@ -390,7 +394,7 @@ namespace sokketter {
      * storage; false otherwise.
      * @attention meant for power() and toggle(), which never return NOT_SAVED. For apply(),
      * log_in() and log_out(), whose only lasting effect is the saved change, check for OK: a
-     * process that ends after a NOT_SAVED change loses it.
+     * NOT_SAVED change is not saved yet, and lost if nothing is saved before the process ends.
      */
     [[nodiscard]] constexpr auto succeeded(operation_result result) noexcept -> bool
     {
@@ -585,7 +589,8 @@ namespace sokketter {
          * @brief replaces name, description and socket settings, then saves once.
          * @param settings the new settings, with one entry per socket of the strip.
          * @return OK; INVALID_SOCKET, changing nothing, if the number of sockets differs from the
-         * device's; NOT_SAVED if the change took effect but could not be written.
+         * device's; NOT_SAVED if the change took effect but could not be written yet; FORGOTTEN
+         * if the strip was forgotten before or during the call.
          */
         virtual auto apply(const power_strip_settings &settings) -> operation_result = 0;
 
@@ -593,15 +598,17 @@ namespace sokketter {
          * @brief tries the password; stores and saves it only if the device accepted it.
          * @param password the password to try.
          * @return OK; PASSWORD_REJECTED, storing nothing, if the device did not accept it;
-         * NOT_SAVED if it was accepted and stored but could not be written; NOT_SUPPORTED for a
-         * strip that needs no login; otherwise why the device could not be reached.
+         * NOT_SAVED if it was accepted and stored but could not be written yet; FORGOTTEN if the
+         * strip was forgotten before or during the call; NOT_SUPPORTED for a strip that needs no
+         * login; otherwise why the device could not be reached.
          */
         virtual auto log_in(const std::string &password) -> operation_result = 0;
 
         /**
          * @brief forgets the stored password; no device I/O.
-         * @return OK; NOT_SAVED if the password was forgotten but that could not be written;
-         * NOT_SUPPORTED for a strip that has no login.
+         * @return OK; NOT_SAVED if the password was forgotten but that could not be written yet;
+         * FORGOTTEN if the strip was forgotten before or during the call; NOT_SUPPORTED for a strip
+         * that has no login.
          */
         virtual auto log_out() -> operation_result = 0;
 
