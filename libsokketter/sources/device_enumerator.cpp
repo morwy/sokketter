@@ -246,9 +246,16 @@ auto device_enumerator::wait_for_earlier_searches() -> bool
 
     if (!is_idle)
     {
+        /**
+         * @attention kommpot ignores a search requested in the short time between reporting
+         * COMPLETED and ending its search, and an ignored search never completes. It is therefore
+         * given up as finished here, so that the next search runs instead of waiting for it
+         * forever; a search that really still runs makes the next one wait again.
+         */
         SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
-            "An earlier device search is still running after {} ms.", m_completion_timeout.count());
-        return false;
+            "An earlier device search is still running after {} ms; it is given up.",
+            m_completion_timeout.count());
+        m_completed_generation = m_enumeration_generation;
     }
 
     return !m_search_thread_abort;
@@ -694,7 +701,18 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
             [this, request, generation](kommpot::enumeration_status status) {
                 {
                     const callback_scope scope(*this);
-                    if (scope.entered)
+                    bool is_current = false;
+                    {
+                        const std::lock_guard<std::mutex> completion_lock(
+                            m_enumeration_completion_mutex);
+                        is_current = m_waiting_generation == generation;
+                    }
+
+                    /**
+                     * @attention an abandoned search already reported COMPLETED to the
+                     * application when its wait was given up, so its late statuses are dropped.
+                     */
+                    if (scope.entered && is_current)
                     {
                         new_status_received(status, request->status_cb);
                     }
@@ -731,19 +749,32 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
          * running: its found devices are dropped, and the next run waits for its completion
          * before it searches.
          */
-        std::unique_lock<std::mutex> completion_lock(m_enumeration_completion_mutex);
-        if (!m_enumeration_completion_cv.wait_for(
-                completion_lock, m_completion_timeout, [this, generation]() {
-                    return m_completed_generation == generation || m_search_thread_abort;
-                }))
+        bool is_abandoned = false;
         {
-            SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
-                "The kommpot enumeration did not report completion within {} ms, abandoning the "
-                "wait.",
-                m_completion_timeout.count());
+            std::unique_lock<std::mutex> completion_lock(m_enumeration_completion_mutex);
+            if (!m_enumeration_completion_cv.wait_for(
+                    completion_lock, m_completion_timeout, [this, generation]() {
+                        return m_completed_generation == generation || m_search_thread_abort;
+                    }))
+            {
+                SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+                    "The kommpot enumeration did not report completion within {} ms, abandoning "
+                    "the wait.",
+                    m_completion_timeout.count());
+                is_abandoned = !m_search_thread_abort;
+            }
+
+            m_waiting_generation = 0;
         }
 
-        m_waiting_generation = 0;
+        /**
+         * @attention a search kommpot ignored never reports COMPLETED, so the application hears
+         * it here; the abandoned search's own statuses are dropped from now on.
+         */
+        if (is_abandoned && request->status_cb)
+        {
+            request->status_cb(sokketter::enumeration_status::COMPLETED);
+        }
     }
 }
 

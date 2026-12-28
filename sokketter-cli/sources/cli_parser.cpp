@@ -891,11 +891,19 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
 
         /**
          * @attention the library stores and saves the password only if the device accepted it, so
-         * a rejected password never survives this subcommand. A login that worked but could not be
-         * saved is reported as a success, as before.
+         * a rejected password never survives this subcommand. A login that could not be saved is
+         * a failure: this process ends right after it, so the password would be lost with it.
          */
         const auto result = device->log_in(authentication_password);
-        if (!sokketter::succeeded(result))
+        if (result == sokketter::operation_result::NOT_SAVED)
+        {
+            std::cerr << "The device accepted the password, but it could not be saved, so it is "
+                         "not kept."
+                      << std::endl;
+            return EXIT_FAILURE;
+        }
+
+        if (result != sokketter::operation_result::OK)
         {
             std::cerr << "Authentication failed: " << sokketter::operation_result_to_string(result)
                       << "." << std::endl;
@@ -969,9 +977,24 @@ auto cli_parser::parse_and_process(int argc, char *argv[]) -> int
         std::cout << device->to_string() << std::endl;
 
         /**
-         * @attention a logout that could not be saved is reported as a success, as before.
+         * @attention the credentials are reported as removed only once the device list without
+         * them was saved; otherwise the password is still on disk.
          */
-        (void)device->log_out();
+        const auto result = device->log_out();
+        if (result == sokketter::operation_result::NOT_SAVED)
+        {
+            std::cerr << "The stored credentials could not be removed: the device list could not "
+                         "be saved."
+                      << std::endl;
+            return EXIT_FAILURE;
+        }
+
+        if (result != sokketter::operation_result::OK)
+        {
+            std::cerr << "The stored credentials could not be removed: "
+                      << sokketter::operation_result_to_string(result) << "." << std::endl;
+            return EXIT_FAILURE;
+        }
 
         std::cout << "Stored credentials removed." << std::endl;
         return EXIT_SUCCESS;

@@ -331,9 +331,17 @@ namespace fakes {
         std::atomic_int blocking_waiting = 0;
 
         /**
-         * @brief searches scheduled while this is set never report COMPLETED.
+         * @brief searches scheduled while this is set never report COMPLETED, and keep the fake
+         * busy until stop(), like a kommpot search that never ends.
          */
         std::atomic_bool skip_completion = false;
+
+        /**
+         * @brief while set, a search that reported COMPLETED does not end yet, so that a search
+         * requested meanwhile is ignored, as kommpot does in that short window.
+         * @param hold true to keep searches from ending; false to let them end.
+         */
+        auto hold_after_completion(bool hold) -> void;
 
     private:
         /**
@@ -360,6 +368,11 @@ namespace fakes {
          * @brief true while an asynchronous search runs; guarded by m_mutex.
          */
         bool m_is_async_running = false;
+
+        /**
+         * @brief set by hold_after_completion().
+         */
+        bool m_hold_after_completion = false;
 
         /**
          * @brief finds the present simulated strips that match, without counting or holding.

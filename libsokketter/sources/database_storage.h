@@ -16,10 +16,12 @@ namespace database_storage {
     /**
      * @brief reads devices.json.
      * @return the stored strips that could be read; empty if there is no file; nullopt if the
-     * file exists but cannot be read, in which case it must not be overwritten.
-     * @attention a file that is not a list of devices, or holds an entry that cannot be read, is
-     * first copied to devices.json.corrupt-<local time>; nullopt if that copy fails. The readable
-     * entries are then returned, and an unreadable entry is skipped.
+     * file exists but cannot be read, or is not a list of devices, in which case it must not be
+     * overwritten.
+     * @attention a file that holds an entry that cannot be read is first copied to
+     * devices.json.corrupt-<local time>, unless a copy with the same content exists; nullopt if
+     * that copy fails. The readable entries are then returned, and the unreadable entry is
+     * skipped.
      * @attention null entries are skipped with an error in the log.
      */
     auto load() -> std::optional<std::vector<stored_power_strip>>;

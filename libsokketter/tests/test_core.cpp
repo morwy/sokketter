@@ -581,14 +581,36 @@ namespace {
     }
 } // namespace
 
-TEST_F(core_test, a_corrupt_file_is_kept_before_it_is_replaced)
+TEST_F(core_test, a_file_that_cannot_be_parsed_is_left_as_it_is)
 {
     const std::string content = "[{ \"type\": \"GEMBIRD-SIS-PM\", \"id\": \"aa:bb\", \"na";
     storage.write_database(content);
     start_core();
 
-    EXPECT_TRUE(core->enumerator().run(nothing()).empty());
-    stop_core();
+    add_usb();
+    EXPECT_EQ(core->enumerator().run(usb_only()).size(), 1u);
+    EXPECT_FALSE(core->deinitialize());
+    core.reset();
+
+    std::ifstream file(storage.database_path(), std::ios::binary);
+    const std::string stored(
+        (std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(stored, content);
+    EXPECT_TRUE(corrupt_copies(storage.database_path()).empty());
+}
+
+TEST_F(core_test, an_unreadable_entry_is_copied_only_once)
+{
+    const std::string content =
+        R"([{"type": "GEMBIRD-SIS-PM", "id": "cc:dd", "name": 5, "description": "",)"
+        R"( "sockets": [{"name": "x"}, {"name": "y"}, {"name": "z"}, {"name": "w"}]}])";
+
+    for (int start = 0; start < 3; ++start)
+    {
+        storage.write_database(content);
+        start_core();
+        stop_core();
+    }
 
     const auto copies = corrupt_copies(storage.database_path());
     ASSERT_EQ(copies.size(), 1u);

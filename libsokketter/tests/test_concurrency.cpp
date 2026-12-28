@@ -648,3 +648,60 @@ TEST_F(registry_concurrency_test, a_lookup_does_not_wait_for_the_file)
     GTEST_SKIP() << "only Windows keeps a write waiting long enough to measure";
 #endif
 }
+
+/**
+ * @brief a strip forgotten while its change is being saved reports FORGOTTEN, not OK, for a
+ * change the saved list no longer holds (second board, M4).
+ */
+TEST_F(registry_concurrency_test, a_strip_forgotten_during_its_save_reports_forgotten)
+{
+    std::shared_ptr<scripted_strip> racing;
+    racing = std::make_shared<scripted_strip>([this, &racing]() {
+        /**
+         * @brief forget() runs between the strip's change and the registry's copy of the list.
+         */
+        (void)registry.forget(racing);
+        return registry.save();
+    });
+    stored_power_strip record;
+    record.id = "Y";
+    record.settings.sockets.resize(4);
+    racing->restore(record);
+    (void)registry.integrate({racing}, sokketter::device_filter{}, {"Y"}, true);
+
+    auto settings = racing->info().settings;
+    settings.name = "Lost";
+    EXPECT_EQ(racing->apply(settings), operation_result::FORGOTTEN);
+
+    for (const auto &stored : storage.read_database())
+    {
+        EXPECT_NE(stored.value("id", ""), "Y");
+    }
+}
+
+/**
+ * @brief a strip retired while a search attaches it never ends up connected (second board, M4).
+ */
+TEST(concurrency_test, a_strip_retired_while_it_is_attached_stays_detached)
+{
+    for (int round = 0; round < 2000; ++round)
+    {
+        scripted_strip strip;
+        test_support::signal go;
+
+        std::thread attach([&strip, &go]() {
+            go.wait();
+            (void)strip.initialize(std::make_shared<watched_communication>(nullptr));
+        });
+        std::thread retire([&strip, &go]() {
+            go.wait();
+            (void)strip.retire();
+        });
+
+        go.raise();
+        attach.join();
+        retire.join();
+
+        ASSERT_FALSE(strip.is_connected()) << "round " << round;
+    }
+}

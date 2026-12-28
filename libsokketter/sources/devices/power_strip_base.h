@@ -61,10 +61,11 @@ public:
 
     /**
      * @brief saves the device database this strip belongs to.
-     * @return true if the database was written.
+     * @return OK if the database was written; NOT_SAVED if it was not; FORGOTTEN if the strip was
+     * retired before or during the save, so that its change may not be kept.
      * @attention never call it while holding m_state_mutex: the save reads every strip's state.
      */
-    auto persist() const -> bool;
+    auto persist() const -> sokketter::operation_result;
 
     /**
      * @brief what is fixed about the strip.

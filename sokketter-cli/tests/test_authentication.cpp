@@ -339,6 +339,42 @@ TEST(cli_authentication_tests, login_with_correct_password_succeeds)
     ASSERT_EQ(err, "");
 }
 
+/**
+ * @brief a login whose password could not be saved fails: the CLI process ends right after it,
+ * so the password would be lost with it (second board, M3).
+ */
+TEST(cli_authentication_tests, login_that_cannot_be_saved_fails)
+{
+    const fake_authentication_scope scope("1", "correct horse battery staple");
+    set_test_env("LIBSOKKETTER_TEST_DEVICE_SAVE_FAILS", "1");
+
+    const auto device = first_available_device();
+    if (device == nullptr)
+    {
+        unset_test_env("LIBSOKKETTER_TEST_DEVICE_SAVE_FAILS");
+        GTEST_SKIP() << "no device is available";
+    }
+
+    std::vector<char *> args = {(char *)"sokketter-cli", (char *)"login",
+        (char *)"--device-at-index", (char *)"1", (char *)"--authentication-type",
+        (char *)"PASSWORD", (char *)"--password", (char *)"correct horse battery staple"};
+
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+
+    const auto &return_code =
+        cli_parser::parse_and_process(static_cast<int>(args.size()), args.data());
+
+    const auto &out = testing::internal::GetCapturedStdout();
+    const auto &err = testing::internal::GetCapturedStderr();
+    unset_test_env("LIBSOKKETTER_TEST_DEVICE_SAVE_FAILS");
+
+    EXPECT_EQ(return_code, EXIT_FAILURE);
+    EXPECT_EQ(out, expected_device_header(device));
+    EXPECT_EQ(
+        err, "The device accepted the password, but it could not be saved, so it is not kept.\n");
+}
+
 TEST(cli_authentication_tests, login_via_serial_succeeds)
 {
     // MAN-CLI-40

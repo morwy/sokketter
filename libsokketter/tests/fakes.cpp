@@ -513,6 +513,7 @@ auto fakes::search::start() -> bool
     ++starts;
     const std::lock_guard<std::mutex> lock(m_mutex);
     m_stopping = false;
+    m_is_async_running = false;
     return start_result;
 }
 
@@ -638,19 +639,26 @@ auto fakes::search::find_async(const std::vector<kommpot::device_identification>
         }
 
         /**
-         * @attention kommpot ends its search just after reporting COMPLETED; the fake ends it just
-         * before, so that tests do not race on that short window. In the library the last known
-         * address probe runs between a completion and the next search.
+         * @brief a search that skips its completion behaves like a kommpot search that never
+         * ends: it keeps the fake busy until stop().
          */
+        if (skips_completion)
         {
-            const std::lock_guard<std::mutex> end_lock(m_mutex);
-            m_is_async_running = false;
+            return;
         }
 
-        if (status_cb && !skips_completion)
+        if (status_cb)
         {
             status_cb(kommpot::enumeration_status::COMPLETED);
         }
+
+        /**
+         * @attention like kommpot, the search ends only after it reported COMPLETED; a search
+         * requested in between is ignored. hold_after_completion() keeps that window open.
+         */
+        std::unique_lock<std::mutex> end_lock(m_mutex);
+        m_cv.wait(end_lock, [this]() { return !m_hold_after_completion || m_stopping; });
+        m_is_async_running = false;
     });
 }
 
@@ -659,6 +667,15 @@ auto fakes::search::hold_blocking(bool hold) -> void
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_hold_blocking = hold;
+    }
+    m_cv.notify_all();
+}
+
+auto fakes::search::hold_after_completion(bool hold) -> void
+{
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_hold_after_completion = hold;
     }
     m_cv.notify_all();
 }

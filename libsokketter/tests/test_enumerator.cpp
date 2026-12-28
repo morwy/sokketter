@@ -161,6 +161,54 @@ TEST_F(enumerator_test, the_next_search_waits_for_an_abandoned_one)
     search.stop();
 }
 
+TEST_F(enumerator_test, a_search_kommpot_ignored_does_not_stop_later_searches)
+{
+    std::atomic_int completions = 0;
+    test_support::signal first_completed;
+    test_support::signal second_completed;
+    test_support::signal third_completed;
+    device_enumerator enumerator(search, registry, 300ms);
+    auto counting = [&]() {
+        return [&](sokketter::enumeration_status status) {
+            if (status != sokketter::enumeration_status::COMPLETED)
+            {
+                return;
+            }
+            const int count = ++completions;
+            (count == 1      ? first_completed
+                : count == 2 ? second_completed
+                             : third_completed)
+                .raise();
+        };
+    };
+
+    /**
+     * @brief the first search reported COMPLETED but has not ended yet, so kommpot ignores the
+     * second one.
+     */
+    search.hold_after_completion(true);
+    enumerator.start(ethernet_only(), nullptr, counting());
+    ASSERT_TRUE(first_completed.wait());
+    EXPECT_EQ(registry.snapshot().size(), 1u);
+    (void)registry.forget(registry.snapshot().front());
+
+    enumerator.start(ethernet_only(), nullptr, counting());
+    EXPECT_TRUE(second_completed.wait());
+    EXPECT_EQ(search.ignored_async_searches, 1);
+    search.hold_after_completion(false);
+
+    /**
+     * @brief the ignored search is given up, and the next one searches again.
+     */
+    enumerator.start(ethernet_only(), nullptr, counting());
+    EXPECT_TRUE(third_completed.wait());
+    EXPECT_EQ(search.async_searches, 2);
+    EXPECT_EQ(registry.snapshot().size(), 1u);
+
+    enumerator.stop();
+    search.stop();
+}
+
 TEST_F(enumerator_test, nothing_is_searched_after_stop_until_resume)
 {
     test_support::signal completed;
@@ -261,6 +309,8 @@ TEST_F(enumerator_test, a_search_starts_again_after_stop)
     enumerator.start(ethernet_only(), nullptr, nullptr);
     ASSERT_TRUE(search.wait_for_async_searches(1));
     enumerator.stop();
+    search.stop();
+    ASSERT_TRUE(search.start());
     enumerator.resume();
 
     search.skip_completion = false;

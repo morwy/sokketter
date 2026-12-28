@@ -38,9 +38,16 @@ auto main(int argc, char *argv[]) -> int
         std::cerr << "Unexpected error: " << e.what() << std::endl;
     }
 
+    /**
+     * @attention a session whose device list could not be saved, or whose devices.json could not
+     * be read, fails: changes made by the command are not kept.
+     */
     if (!sokketter::deinitialize())
     {
-        std::cerr << "Failed to deinitialize sokketter." << std::endl;
+        std::cerr << "The device list could not be saved to '"
+                  << (sokketter::storage_path() / "devices.json").string()
+                  << "'; changes made by this command are not kept." << std::endl;
+        return_code = EXIT_FAILURE;
     }
 
     return return_code;

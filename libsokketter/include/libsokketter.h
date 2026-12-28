@@ -19,8 +19,11 @@ namespace sokketter {
      * @brief initializes sokketter library.
      *
      * Creates the storage folders, starts logging, prepares the device search and loads the
-     * stored power strips from devices.json. If devices.json exists but cannot be read, the
-     * library still works, but keeps no changes and never overwrites the file.
+     * stored power strips from devices.json. If devices.json exists but cannot be read, or is
+     * not a list of devices, the library still works, but keeps no changes and never overwrites
+     * the file. If only some of its entries cannot be read, the file is first copied to
+     * devices.json.corrupt-<local time>, the readable strips are used, and the unreadable ones
+     * are dropped from devices.json at the next save.
      *
      * @return true in case of success, false if the storage folders or the device search could
      * not be set up.
@@ -366,8 +369,9 @@ namespace sokketter {
         NOT_SAVED = 8,
 
         /**
-         * @brief nothing was done: the strip was forgotten with forget_device(), or the library
-         * was deinitialized. A strip found again by devices() or device() works again.
+         * @brief the strip was forgotten with forget_device(), or the library was deinitialized,
+         * before or during the call: a change it made is not reported as kept. A strip found again
+         * by devices() or device() is a new object; compare strips by info().id.
          */
         FORGOTTEN = 9
     };
@@ -380,10 +384,13 @@ namespace sokketter {
     auto EXPORTED operation_result_to_string(operation_result result) -> std::string;
 
     /**
-     * @brief tells whether an operation took effect.
+     * @brief tells whether an operation took effect on the device.
      * @param result the outcome.
      * @return true for OK and for NOT_SAVED, whose change took effect but was not written to the
      * storage; false otherwise.
+     * @attention meant for power() and toggle(), which never return NOT_SAVED. For apply(),
+     * log_in() and log_out(), whose only lasting effect is the saved change, check for OK: a
+     * process that ends after a NOT_SAVED change loses it.
      */
     [[nodiscard]] constexpr auto succeeded(operation_result result) noexcept -> bool
     {

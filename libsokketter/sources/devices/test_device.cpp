@@ -23,10 +23,13 @@ auto test_device::fake_model() -> const power_strip_model &
 }
 
 /**
- * @attention fake strips are never stored, so saving one writes nothing.
+ * @attention fake strips are never stored, so saving one writes nothing. With
+ * LIBSOKKETTER_TEST_DEVICE_SAVE_FAILS set, every save reports a failure instead, so that the
+ * handling of a change that could not be saved can be exercised without a broken storage.
  */
 test_device::test_device(const size_t &index)
-    : power_strip_base(fake_model(), []() { return true; })
+    : power_strip_base(fake_model(),
+          []() { return std::getenv("LIBSOKKETTER_TEST_DEVICE_SAVE_FAILS") == nullptr; })
     , m_index(index)
 {
     m_serial_number = "TEST_SERIAL_NUMBER_" + std::to_string(m_index);

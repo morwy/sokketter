@@ -1016,9 +1016,11 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
                 *outcome = needs_password ? device->log_in(password) : device->verify_login();
 
                 /**
-                 * @brief a login that worked but could not be saved still counts as a success.
+                 * @brief a login that worked but could not be saved still counts as a success for
+                 * this session; the label below says that it is not kept.
                  */
-                return sokketter::succeeded(*outcome);
+                return *outcome == sokketter::operation_result::OK ||
+                       *outcome == sokketter::operation_result::NOT_SAVED;
             },
             [this, device, guard, outcome](bool success) {
                 if (success && guard != nullptr)
@@ -1039,7 +1041,11 @@ auto MainWindow::populate_authentication_page(PowerStripListItem *item) -> void
                 {
                     SPDLOG_LOGGER_INFO(APP_LOGGER, "Authentication successful.");
 
-                    m_ui->authentication_status_label->setText("Authentication succeed!");
+                    m_ui->authentication_status_label->setText(
+                        *outcome == sokketter::operation_result::NOT_SAVED
+                            ? "Authentication succeed, but the password could not be saved and "
+                              "is kept only until the app is closed."
+                            : "Authentication succeed!");
 
                     const int &index = m_ui->stackedWidget->indexOf(m_ui->socket_list_page);
                     m_ui->stackedWidget->setCurrentIndex(index);

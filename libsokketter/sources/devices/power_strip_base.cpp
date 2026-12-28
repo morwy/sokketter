@@ -50,7 +50,7 @@ power_strip_base::power_strip_base(const power_strip_model &model, persist_funct
 
 bool power_strip_base::initialize(std::shared_ptr<kommpot::device_communication> communication)
 {
-    if (communication == nullptr || is_retired())
+    if (communication == nullptr)
     {
         return false;
     }
@@ -61,7 +61,16 @@ bool power_strip_base::initialize(std::shared_ptr<kommpot::device_communication>
      */
     std::shared_ptr<kommpot::device_communication> replaced = nullptr;
     {
+        /**
+         * @attention the retired flag is read under the same lock that retire() sets it under, so
+         * that a search can never attach a strip that was forgotten meanwhile.
+         */
         const std::lock_guard<std::mutex> state_lock(m_state_mutex);
+        if (m_retired)
+        {
+            return false;
+        }
+
         replaced = std::exchange(m_communication, std::move(communication));
     }
 
@@ -126,13 +135,21 @@ auto power_strip_base::record() const -> stored_power_strip
     return record;
 }
 
-auto power_strip_base::persist() const -> bool
+auto power_strip_base::persist() const -> sokketter::operation_result
 {
+    const bool is_saved = m_persist != nullptr && m_persist();
+
     /**
-     * @attention a strip retired meanwhile is no longer in the registry's list, so a save would
-     * report success without keeping its change.
+     * @attention checked after the save: forget() retires a strip under the registry's lock
+     * before the save copies the list under that lock, so a strip retired before the copy is
+     * seen here, and its change, which the copy no longer holds, is never reported as kept.
      */
-    return m_persist != nullptr && !is_retired() && m_persist();
+    if (is_retired())
+    {
+        return sokketter::operation_result::FORGOTTEN;
+    }
+
+    return is_saved ? sokketter::operation_result::OK : sokketter::operation_result::NOT_SAVED;
 }
 
 auto power_strip_base::model() const -> const power_strip_model &
@@ -204,7 +221,7 @@ auto power_strip_base::apply(const sokketter::power_strip_settings &settings)
         m_sockets = settings.sockets;
     }
 
-    return persist() ? sokketter::operation_result::OK : sokketter::operation_result::NOT_SAVED;
+    return persist();
 }
 
 auto power_strip_base::log_in(const std::string &password) -> sokketter::operation_result
@@ -235,7 +252,7 @@ auto power_strip_base::log_in(const std::string &password) -> sokketter::operati
 
     update_state([&password](strip_state &state) { state.password = password; });
 
-    return persist() ? sokketter::operation_result::OK : sokketter::operation_result::NOT_SAVED;
+    return persist();
 }
 
 auto power_strip_base::log_out() -> sokketter::operation_result
@@ -256,7 +273,7 @@ auto power_strip_base::log_out() -> sokketter::operation_result
         m_state.password.clear();
     }
 
-    return persist() ? sokketter::operation_result::OK : sokketter::operation_result::NOT_SAVED;
+    return persist();
 }
 
 auto power_strip_base::verify_login() -> sokketter::operation_result
@@ -397,9 +414,15 @@ auto power_strip_base::detach() -> std::shared_ptr<kommpot::device_communication
 
 auto power_strip_base::retire() -> std::shared_ptr<kommpot::device_communication>
 {
+    /**
+     * @attention the flag is set and the connection dropped in one step under m_state_mutex, so
+     * that initialize() either attached before, and its connection is dropped here, or sees the
+     * flag and attaches nothing.
+     */
+    const std::lock_guard<std::mutex> state_lock(m_state_mutex);
     m_retired = true;
 
-    return detach();
+    return std::exchange(m_communication, nullptr);
 }
 
 auto power_strip_base::is_retired() const -> bool

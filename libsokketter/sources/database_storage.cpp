@@ -99,13 +99,68 @@ namespace {
     }
 
     /**
+     * @brief tells whether a copy of devices.json with the given content already exists.
+     * @param original the path of devices.json.
+     * @param content the content of devices.json.
+     * @return the path of a devices.json.corrupt-* file holding exactly this content; empty if
+     * there is none, or the folder cannot be read.
+     */
+    auto existing_copy(const std::filesystem::path &original, const std::string &content)
+        -> std::filesystem::path
+    {
+        const auto prefix = original.filename().string() + ".corrupt-";
+
+        std::error_code error_code;
+        std::filesystem::directory_iterator it(original.parent_path(), error_code);
+        for (; !error_code && it != std::filesystem::directory_iterator(); it.increment(error_code))
+        {
+            const auto &candidate = it->path();
+            if (candidate.filename().string().rfind(prefix, 0) != 0)
+            {
+                continue;
+            }
+
+            std::error_code size_error;
+            if (std::filesystem::file_size(candidate, size_error) != content.size() || size_error)
+            {
+                continue;
+            }
+
+            std::ifstream file(candidate.string(), std::ios::binary);
+            const std::string existing(
+                (std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+            if (file.is_open() && existing == content)
+            {
+                return candidate;
+            }
+        }
+
+        return {};
+    }
+
+    /**
      * @brief copies devices.json next to itself as devices.json.corrupt-<local time>, before a
      * session that could read only part of it may replace it.
-     * @return true if the copy exists; false if it could not be made, in which case the file must
-     * not be overwritten.
+     * @param content the content of devices.json, as read.
+     * @return true if a copy with this content exists, made now or by an earlier session; false
+     * if it could not be made, in which case the file must not be overwritten.
+     * @attention a damaged file that is not repaired is seen again at every start: the existing
+     * copy is then reused, so that the stored passwords are not copied again each time.
      */
-    auto set_aside() -> bool
+    auto set_aside(const std::string &content) -> bool
     {
+        const auto original = database_storage::path();
+
+        const auto kept = existing_copy(original, content);
+        if (!kept.empty())
+        {
+            SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+                "The damaged device database is already kept as '{}'; the readable devices are "
+                "used.",
+                kept.string());
+            return true;
+        }
+
         const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
         std::tm local_time{};
 #ifdef _WIN32
@@ -116,10 +171,10 @@ namespace {
         std::array<char, 32> stamp{};
         std::strftime(stamp.data(), stamp.size(), "%Y%m%d-%H%M%S", &local_time);
 
-        const auto original = database_storage::path();
         auto copy = original;
         copy += std::string(".corrupt-") + stamp.data();
-        for (int suffix = 1; std::filesystem::exists(copy) && suffix < 100; ++suffix)
+        std::error_code exists_error;
+        for (int suffix = 1; std::filesystem::exists(copy, exists_error) && suffix < 100; ++suffix)
         {
             copy = original;
             copy += std::string(".corrupt-") + stamp.data() + "-" + std::to_string(suffix);
@@ -181,9 +236,15 @@ auto database_storage::load() -> std::optional<std::vector<stored_power_strip>>
     const auto j = nlohmann::json::parse(content, nullptr, false);
     if (j.is_discarded() || !j.is_array())
     {
+        /**
+         * @attention nothing of the file could be read, so it is left exactly as it is: the
+         * session keeps no changes, and the user can repair the file by hand.
+         */
         SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
-            "The device database file '{}' is not a list of devices.", path().string());
-        return set_aside() ? std::optional(records) : std::nullopt;
+            "The device database file '{}' is not a list of devices. It is not written in this "
+            "session, so changes of this session are not kept.",
+            path().string());
+        return std::nullopt;
     }
 
     bool has_unreadable_entry = false;
@@ -212,7 +273,7 @@ auto database_storage::load() -> std::optional<std::vector<stored_power_strip>>
         }
     }
 
-    if (has_unreadable_entry && !set_aside())
+    if (has_unreadable_entry && !set_aside(content))
     {
         return std::nullopt;
     }

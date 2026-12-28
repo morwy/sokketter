@@ -88,7 +88,9 @@ or log in to a device). Clients that ask before acting use these hints.
 Actions run on the UI event loop and device I/O happens in the background, so call `wait_for_idle`
 after an action to get the resulting state. Combine with fake devices to test without hardware: set
 `LIBSOKKETTER_TEST_DEVICE_NUMBER` to the device count and, to exercise the login page,
-`LIBSOKKETTER_TEST_DEVICE_PASSWORD` to the password the fake devices accept.
+`LIBSOKKETTER_TEST_DEVICE_PASSWORD` to the password the fake devices accept. Set
+`LIBSOKKETTER_TEST_DEVICE_SAVE_FAILS` to make every save of a fake device fail, to see how a change
+that cannot be saved is reported.
 
 ### Result legend
 
