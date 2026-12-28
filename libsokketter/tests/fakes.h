@@ -334,7 +334,6 @@ namespace fakes {
          */
         bool m_hold_blocking = false;
 
-
         /**
          * @brief finds the present simulated strips that match, without counting or holding.
          * @param identifications what to search for.

@@ -135,7 +135,9 @@ device_enumerator::~device_enumerator()
 auto device_enumerator::stop() -> void
 {
     /**
-     * @brief from now on no request is queued or started, and a running search delivers nothing.
+     * @brief from now on no request is queued or started. A running search ends at its next step:
+     * a kommpot search already running is waited for and its devices are dropped, and nothing is
+     * delivered after the step it is in.
      */
     {
         const std::lock_guard<std::mutex> pending_lock(m_enumeration_pending_mutex);
@@ -305,7 +307,7 @@ auto device_enumerator::run_blocking(const sokketter::device_filter &filter)
     /**
      * @brief the integration of discovered devices (create_and_reattach, appending under the
      * database mutex, persisting, the detach sweep and the sorted copy-out) is identical to the
-     * search thread's contract, so this blocking overload delegates to
+     * search thread's contract, so this blocking run delegates to
      * @ref new_devices_received rather than hand-rolling a second copy of that chore that would
      * have to be kept in lockstep. The callback here is not delivered concurrently, so a simple
      * capture of the result vector is enough.
@@ -331,8 +333,8 @@ auto device_enumerator::start(const sokketter::device_filter &filter,
      *
      * The thread mutex is the outer lock here: no lock is ever held while acquiring
      * m_search_thread_mutex except m_search_thread_mutex itself, which keeps a consistent lock
-     * order with the search thread (which only ever acquires the pending mutex) and
-     * deinitialize (which only ever acquires the thread mutex).
+     * order with the search thread (which only ever acquires the pending mutex) and stop()
+     * (which takes the pending mutex and then the thread mutex, never both at once).
      */
     const std::lock_guard<std::mutex> thread_lock(m_search_thread_mutex);
 
@@ -393,8 +395,8 @@ auto device_enumerator::launch_search_thread_locked(
         /**
          * @brief the search thread stays alive for the whole enumeration (run_enumeration
          * returns only once all its blocking searches ended) and executes a request that was
-         * queued meanwhile next, so that exactly one enumeration runs at a time and no request is ever
-         * lost or silently swallowed.
+         * queued meanwhile next, so that exactly one enumeration runs at a time and no request is
+         * ever lost or silently swallowed.
          */
         while (true)
         {
@@ -464,6 +466,15 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
 
         const auto supported_usb_devices = power_strip_models::search_identifications(usb_filter);
 
+        /**
+         * @brief stop() was called before the search: it is not started, since a kommpot search
+         * cannot be cut short and stop() would have to wait for all of it.
+         */
+        if (is_stopped())
+        {
+            return;
+        }
+
         const auto usb_devices = m_search.find(supported_usb_devices);
 
         /**
@@ -502,11 +513,25 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
          * the database mutex, instead of holding that mutex across the (multi-second) probe
          * and stalling concurrent lookups.
          */
+        if (is_stopped())
+        {
+            return;
+        }
+
         const auto database_snapshot = m_registry.snapshot();
 
+        /**
+         * @attention no stop check between the probe and its save: a strip that answered at a
+         * new address would lose it.
+         */
         if (probe_last_known_addresses(database_snapshot, eth_filter, handled_ids))
         {
             m_registry.save();
+        }
+
+        if (is_stopped())
+        {
+            return;
         }
 
         /**
@@ -539,6 +564,11 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
             request->status_cb(sokketter::enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
         }
 
+        if (is_stopped())
+        {
+            return;
+        }
+
         const auto eth_devices = m_search.find(supported_eth_devices);
 
         /**
@@ -551,6 +581,11 @@ auto device_enumerator::run_enumeration(const std::shared_ptr<const enumeration_
         }
 
         new_devices_received(eth_devices, handled_ids, eth_filter, request->device_cb);
+    }
+
+    if (is_stopped())
+    {
+        return;
     }
 
     if (request->status_cb)
@@ -567,7 +602,8 @@ auto device_enumerator::new_devices_received(
     SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "Connected devices: {}.", communications.size());
 
     /**
-     * @brief this runs on an enumeration thread and performs the blocking device I/O (creating
+     * @brief this runs on the search thread or on run()'s caller and performs the blocking device
+     * I/O (creating
      * the fresh devices and reattaching the stored ones) before the database mutex is taken, so
      * that concurrent lookups never queue behind it; the integration under the mutex below only
      * appends the new devices, sorts the database and saves it at most once per run.

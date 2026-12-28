@@ -47,16 +47,18 @@ public:
     auto operator=(const device_enumerator &) -> device_enumerator & = delete;
 
     /**
-     * @brief blocking enumeration: probes last known addresses, runs a full kommpot search and
-     * integrates the results into the database, exactly like start() but on the caller's thread. The database mutex is never held across blocking network or device
-     * I/O; the probe and the device creation/reattachment run against snapshots and the database
-     * mutations take the mutex only briefly.
-     * @param filter the buses to search; stored strips of the other buses are detached.
+     * @brief blocking enumeration on the caller's thread: probes last known addresses, runs one
+     * kommpot search over all buses of the filter and integrates the results into the database.
+     * Unlike start(), it does not detach stored strips of the buses it did not search, and it
+     * has no stop checks of its own. The database mutex is never held across blocking network or
+     * device I/O; the probe and the device creation/reattachment run against snapshots and the
+     * database mutations take the mutex only briefly.
+     * @param filter the buses to search.
      * @return the whole database sorted by name, as a copy of the device pointers that stays
      * valid independently of any concurrent enumeration.
      * @attention waits for a running search of the enumerator first: only one runs at a time.
-     * Called from a search callback, it returns the known strips without searching, as waiting for the search
-     * that runs the callback would never end.
+     * Called from a search callback, it returns the known strips without searching, as waiting for
+     * the search that runs the callback would never end.
      */
     auto run(const sokketter::device_filter &filter = {})
         -> std::vector<std::shared_ptr<sokketter::power_strip>>;

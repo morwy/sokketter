@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <thread>
 
 namespace {
     using namespace std::chrono_literals;
@@ -209,4 +210,51 @@ TEST_F(enumerator_test, a_search_running_at_stop_delivers_nothing_and_searches_s
 
     enumerator.stop();
     search.stop();
+}
+
+TEST_F(enumerator_test, a_search_stopped_during_the_probe_runs_no_network_search)
+{
+    device_enumerator enumerator(search, registry);
+
+    /**
+     * @brief a first search stores the strip with its address, so that the next one probes it.
+     */
+    ASSERT_EQ(enumerator.run(ethernet_only()).size(), 1U);
+    const int network_searches_before = search.network_searches;
+
+    std::atomic_int deliveries = 0;
+    std::atomic_bool looked_for_new = false;
+    std::atomic_bool completed = false;
+    search.hold_blocking(true);
+    enumerator.start(
+        ethernet_only(),
+        [&deliveries](std::vector<std::shared_ptr<sokketter::power_strip>> &) { ++deliveries; },
+        [&looked_for_new, &completed](sokketter::enumeration_status status) {
+            if (status == sokketter::enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES)
+            {
+                looked_for_new = true;
+            }
+            if (status == sokketter::enumeration_status::COMPLETED)
+            {
+                completed = true;
+            }
+        });
+
+    /**
+     * @brief the probe is the search's first find; stop() waits for it, then the search ends.
+     */
+    while (search.blocking_waiting == 0)
+    {
+        std::this_thread::sleep_for(1ms);
+    }
+
+    auto stopping = std::async(std::launch::async, [&]() { enumerator.stop(); });
+    EXPECT_EQ(stopping.wait_for(100ms), std::future_status::timeout);
+    search.hold_blocking(false);
+    ASSERT_EQ(stopping.wait_for(5s), std::future_status::ready);
+
+    EXPECT_EQ(search.network_searches, network_searches_before);
+    EXPECT_EQ(deliveries, 0);
+    EXPECT_FALSE(looked_for_new);
+    EXPECT_FALSE(completed);
 }

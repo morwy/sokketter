@@ -967,8 +967,10 @@ auto MainWindow::forget_selected_device() -> void
      * but devices.json still holds its record. A connected strip is found again by the next
      * search, so the warning promises nothing about the list.
      */
+    const auto info = m_device->info();
     const bool has_password =
-        m_device->info().authentication != sokketter::power_strip_authentication_type::NONE;
+        info.authentication == sokketter::power_strip_authentication_type::PASSWORD_ONLY &&
+        info.has_valid_credentials;
     const auto result = sokketter::forget_device(m_device);
     if (result == sokketter::operation_result::NOT_SAVED)
     {

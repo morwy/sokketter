@@ -551,6 +551,7 @@ TEST_F(search_concurrency_test, a_background_search_requested_during_a_blocking_
     {
         std::this_thread::sleep_for(1ms);
     }
+    const int finds_before = search.find_calls;
 
     test_support::signal completed;
     enumerator.start(ethernet_only(), nullptr, [&completed](sokketter::enumeration_status status) {
@@ -560,8 +561,13 @@ TEST_F(search_concurrency_test, a_background_search_requested_during_a_blocking_
         }
     });
 
+    /**
+     * @brief the background search must not even enter the search layer: the fake's hold would
+     * catch it there too, before it is counted as a network search.
+     */
     std::this_thread::sleep_for(100ms);
-    EXPECT_EQ(search.network_searches, 0);
+    EXPECT_EQ(search.find_calls, finds_before);
+    EXPECT_EQ(search.blocking_waiting, 1);
 
     search.hold_blocking(false);
     blocking.join();

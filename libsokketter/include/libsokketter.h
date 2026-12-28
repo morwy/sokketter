@@ -36,7 +36,9 @@ namespace sokketter {
      *
      * Stops the device search and the update check, releases the power strips and stops logging.
      * Nothing is saved here: every lasting change is saved when it is made, and reports
-     * NOT_SAVED at once if it cannot be.
+     * NOT_SAVED at once if it cannot be. A running device search ends at its next step; a
+     * kommpot search it is in cannot be cut short and is waited for, which can take as long as
+     * one network search.
      *
      * @return true if devices.json was read, or did not exist yet, when the library was
      * initialized. False if it could not be read, so that it was left as it was and no change of
