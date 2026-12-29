@@ -223,8 +223,22 @@ auto database_storage::load() -> std::optional<std::vector<stored_power_strip>>
             return std::nullopt;
         }
 
-        content.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-        if (file.bad())
+        /**
+         * @attention libstdc++ opens a folder as a file and then throws from the read instead of
+         * setting badbit, so a read error is caught here and treated like a bad stream.
+         */
+        bool is_read_failed = false;
+        try
+        {
+            content.assign(
+                std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        }
+        catch (const std::ios_base::failure &)
+        {
+            is_read_failed = true;
+        }
+
+        if (is_read_failed || file.bad())
         {
             SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
                 "Failed reading the device database file! It is not written in this session, so "

@@ -146,7 +146,9 @@ namespace sokketter {
         sokketter::logging_level logging_level = sokketter::logging_level::ERR;
 
         /**
-         * @brief receives every message at or above the level; nullptr discards them.
+         * @brief receives every message at or above the level; with nullptr they go to the
+         * console instead, plus the debugger output on Windows and the system log on Linux and
+         * macOS.
          */
         std::function<void(callback_response_structure)> logging_callback = nullptr;
 

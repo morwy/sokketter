@@ -86,6 +86,15 @@ namespace {
             std::filesystem::create_directories(storage_dir);
             set_env("LIBSOKKETTER_TEST_STORAGE_PATH", storage_dir.string().c_str());
 
+            /**
+             * @attention without a callback the library logs to the console, which would mix its
+             * messages into the stdout and stderr the tests compare exactly; the CLI's own main()
+             * is not run here, so logging is switched off instead.
+             */
+            sokketter::settings_structure settings;
+            settings.logging_level = sokketter::logging_level::OFF;
+            sokketter::set_settings(settings);
+
             ASSERT_TRUE(sokketter::initialize());
         }
 
