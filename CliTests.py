@@ -36,6 +36,7 @@ This script is designed to be cross-platform and should work on Windows, Linux, 
 #
 # --------------------------------------------------------------------------------------------------
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -541,6 +542,21 @@ class CliTests:
         self.__expect_exit(result, 0, f"LAN login {serial}")
         self.__expect_in(result.stdout, "Authenticated successfully.", f"LAN login {serial}")
         return result
+
+    @contextlib.contextmanager
+    def __lan_logged_in(self, serial: str):
+        """
+        Log in to the LAN device for the duration of a case and log out afterwards, so the cases
+        that follow still start without stored credentials. Blocks the case when no password is
+        available.
+        """
+        self.__lan_login(serial, self.__lan_password_or_block())
+        try:
+            yield
+        finally:
+            self.__run_cli(
+                ["logout", "-n", serial, "-t", "ethernet"], test_device_number=None
+            )
 
     def __run_socket_cycle(
         self,
@@ -1349,26 +1365,30 @@ class CliTests:
         """
         @brief CLI-HW-10: "power status -i 1 -t ethernet" with a real Ethernet device online.
         Exit 0; the real Ethernet device stays addressable by index under an Ethernet selection.
+        The device is logged in first, as reading its sockets needs a stored password.
         """
-        self.__require_first_lan()
-        result = self.__run_cli(
-            ["power", "status", "-i", "1", "-t", "ethernet"], test_device_number=None
-        )
-        self.__expect_exit(result, 0, "index under ethernet selection")
-        self.__expect_in(result.stdout, "Socket 1:", "index under ethernet selection")
+        device = self.__require_first_lan()
+        with self.__lan_logged_in(device["id"]):
+            result = self.__run_cli(
+                ["power", "status", "-i", "1", "-t", "ethernet"], test_device_number=None
+            )
+            self.__expect_exit(result, 0, "index under ethernet selection")
+            self.__expect_in(result.stdout, "Socket 1:", "index under ethernet selection")
 
     def test_cli_hw_11(self) -> None:
         """
         @brief CLI-HW-11: "power status -n <real Ethernet serial> -t ethernet". Exit 0; the real
-        Ethernet device stays addressable by serial under an Ethernet selection.
+        Ethernet device stays addressable by serial under an Ethernet selection. The device is
+        logged in first, as reading its sockets needs a stored password.
         """
         device = self.__require_first_lan()
-        result = self.__run_cli(
-            ["power", "status", "-n", device["id"], "-t", "ethernet"],
-            test_device_number=None,
-        )
-        self.__expect_exit(result, 0, "serial under ethernet selection")
-        self.__expect_in(result.stdout, "Socket 1:", "serial under ethernet selection")
+        with self.__lan_logged_in(device["id"]):
+            result = self.__run_cli(
+                ["power", "status", "-n", device["id"], "-t", "ethernet"],
+                test_device_number=None,
+            )
+            self.__expect_exit(result, 0, "serial under ethernet selection")
+            self.__expect_in(result.stdout, "Socket 1:", "serial under ethernet selection")
 
     def test_cli_hw_12(self) -> None:
         """
