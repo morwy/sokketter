@@ -2,6 +2,7 @@
 
 #include <mcp_server.h>
 
+#include <QMessageBox>
 #include <QRegularExpression>
 
 #include <cmath>
@@ -37,6 +38,33 @@ namespace mcp_ui {
         QString result = text;
         result.remove(QRegularExpression(QStringLiteral("&(?!&)")));
         return result.trimmed();
+    }
+
+    auto dialog_label(const QWidget *dialog) -> std::string
+    {
+        if (!dialog->windowTitle().isEmpty())
+        {
+            return to_std(dialog->windowTitle());
+        }
+
+        if (!dialog->objectName().isEmpty())
+        {
+            return to_std(dialog->objectName());
+        }
+
+        if (const auto *message_box = qobject_cast<const QMessageBox *>(dialog))
+        {
+            constexpr qsizetype max_length = 60;
+            auto line = message_box->text().section(QLatin1Char('\n'), 0, 0).trimmed();
+            if (line.size() > max_length)
+            {
+                line = line.left(max_length - 3) + QStringLiteral("...");
+            }
+
+            return to_std(line);
+        }
+
+        return dialog->metaObject()->className();
     }
 
     auto optional_string(const json &arguments, const char *key) -> std::optional<std::string>

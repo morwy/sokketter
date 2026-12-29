@@ -530,18 +530,29 @@ TEST_F(mcp_ui_tools_test, dialogs_are_reported_block_the_window_and_can_be_answe
         return result;
     });
 
+    /**
+     * macOS drops the title of message boxes, so there the dialog is named by its text.
+     */
+#ifdef Q_OS_MACOS
+    const std::string title;
+    const std::string label = "Delete everything?";
+#else
+    const std::string title = "Question";
+    const std::string label = title;
+#endif
+
     ASSERT_EQ(results.size(), 6U);
     EXPECT_FALSE(results[0].is_error) << results[0].text;
-    EXPECT_NE(results[0].text.find("The dialog 'Question' is open now"), std::string::npos)
+    EXPECT_NE(results[0].text.find("The dialog '" + label + "' is open now"), std::string::npos)
         << results[0].text;
 
     const auto dialogs = results[1].as_json()["dialogs"];
     ASSERT_EQ(dialogs.size(), 1U) << dialogs.dump();
-    EXPECT_EQ(dialogs[0]["title"], "Question");
+    EXPECT_EQ(dialogs[0]["title"], title);
     EXPECT_EQ(dialogs[0]["text"], "Delete everything?");
 
     EXPECT_TRUE(results[2].is_error);
-    EXPECT_TRUE(starts_with(results[2].text, "A modal dialog ('Question') is open"))
+    EXPECT_TRUE(starts_with(results[2].text, "A modal dialog ('" + label + "') is open"))
         << results[2].text;
     EXPECT_TRUE(results[3].is_error);
     EXPECT_FALSE(results[4].is_error) << results[4].text;

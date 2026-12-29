@@ -28,7 +28,7 @@ namespace mcp_ui {
         if (widget->window() != modal)
         {
             throw mcp_tool_error(
-                "A modal dialog ('" + to_std(modal->windowTitle()) +
+                "A modal dialog ('" + dialog_label(modal) +
                 "') is open and blocks the rest of the UI; use answer_dialog first.");
         }
     }

@@ -285,10 +285,11 @@ namespace mcp_ui {
         }
 
         /**
-         * Message boxes have no object name, so their title identifies them instead.
+         * Message boxes have no object name, so they are named as dialogs are.
          */
-        const auto label =
-            widget->objectName().isEmpty() ? widget->windowTitle() : widget->objectName();
+        const auto label = widget->objectName().isEmpty()
+                               ? QString::fromStdString(dialog_label(widget))
+                               : widget->objectName();
 
         return json::array({
             {{"type", "image"}, {"data", png.toBase64().toStdString()}, {"mimeType", "image/png"}},
