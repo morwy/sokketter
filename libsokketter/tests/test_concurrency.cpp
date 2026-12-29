@@ -14,6 +14,7 @@
 #include <fstream>
 #include <functional>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -500,6 +501,68 @@ TEST(concurrency_test, a_replaced_connection_closes_outside_the_strip_lock)
  * @brief the connection of a strip that did not answer closes after the registry's lock is
  * released (finding 2).
  */
+namespace {
+    /**
+     * @brief a strip whose info() throws std::bad_alloc while throw_on_info is set.
+     */
+    class throwing_strip : public scripted_strip
+    {
+    public:
+        using scripted_strip::scripted_strip;
+
+        /**
+         * @brief while set, info() throws std::bad_alloc.
+         */
+        std::atomic_bool throw_on_info = false;
+
+        /**
+         * @brief takes a snapshot of the strip, or throws while throw_on_info is set.
+         * @return the strip's identity, connection state and settings.
+         */
+        [[nodiscard]] auto info() const -> sokketter::power_strip_info override
+        {
+            if (throw_on_info)
+            {
+                throw std::bad_alloc();
+            }
+
+            return scripted_strip::info();
+        }
+    };
+} // namespace
+
+/**
+ * @brief a sort that throws while reading a name leaves every strip in the registry (SORT-1).
+ */
+TEST_F(registry_concurrency_test, a_sort_that_throws_keeps_every_strip)
+{
+    auto thrower = std::make_shared<throwing_strip>(registry.persist());
+    stored_power_strip record;
+    record.id = "Y";
+    record.settings.name = "ZZZ, sorted after X";
+    record.settings.sockets.resize(4);
+    thrower->restore(record);
+    (void)registry.integrate({thrower}, sokketter::device_filter{}, {"X", "Y"}, false);
+
+    /**
+     * X sorts before Y, so its name is read first: a sort that moved strips out of the list
+     * before reading every name would leave X's entry empty when Y's name throws.
+     */
+    thrower->throw_on_info = true;
+    EXPECT_THROW((void)registry.integrate({}, sokketter::device_filter{}, {"X", "Y"}, false),
+        std::bad_alloc);
+    thrower->throw_on_info = false;
+
+    const auto strips = registry.snapshot();
+    ASSERT_EQ(strips.size(), 2U);
+    for (const auto &item : strips)
+    {
+        EXPECT_NE(item, nullptr);
+    }
+    EXPECT_EQ(registry.find("X"), strip);
+    EXPECT_EQ(registry.find("Y"), thrower);
+}
+
 TEST_F(registry_concurrency_test, a_strip_detached_by_a_search_closes_outside_the_registry_lock)
 {
     close_watch watch;

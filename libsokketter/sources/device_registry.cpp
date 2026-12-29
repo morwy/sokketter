@@ -193,13 +193,16 @@ auto device_registry::integrate_locked(strips found, const sokketter::device_fil
     /**
      * @brief sorts the database by device name. Each name is read once, since a strip can be
      * renamed on another thread at any time: a name changing between two comparisons would break
-     * the sort. The stable sort keeps strips of the same name in a fixed order.
+     * the sort. The stable sort keeps strips of the same name in a fixed order. The pointers are
+     * copied, not moved, so m_strips is unchanged if reading a name throws; the write-back below
+     * cannot throw, and every strip it overwrites is still held by by_name or by an earlier entry
+     * of m_strips, so no strip is destroyed under the lock.
      */
     std::vector<std::pair<std::string, std::shared_ptr<power_strip_base>>> by_name;
     by_name.reserve(m_strips.size());
-    for (auto &strip : m_strips)
+    for (const auto &strip : m_strips)
     {
-        by_name.emplace_back(strip->info().settings.name, std::move(strip));
+        by_name.emplace_back(strip->info().settings.name, strip);
     }
 
     std::stable_sort(by_name.begin(), by_name.end(),
