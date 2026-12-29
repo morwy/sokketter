@@ -212,6 +212,20 @@ auto database_storage::load() -> std::optional<std::vector<stored_power_strip>>
         return records;
     }
 
+    /**
+     * @attention a folder in place of the file opens without an error on macOS and reads as
+     * empty, which would pass for a file that holds no data, so anything but a regular file is
+     * refused before it is opened.
+     */
+    if (!error_code && !std::filesystem::is_regular_file(path(), error_code) && !error_code)
+    {
+        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
+            "The device database '{}' is not a file! It is not written in this session, so "
+            "changes of this session are not kept.",
+            path().string());
+        return std::nullopt;
+    }
+
     std::string content;
     {
         std::ifstream file(path().string(), std::ios::binary);
