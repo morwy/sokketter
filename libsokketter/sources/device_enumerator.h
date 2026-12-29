@@ -78,8 +78,9 @@ public:
     /**
      * @brief stops for good: drops a waiting request, joins the search thread, then waits for a
      * running run(). Afterwards start() and run() search nothing until resume() is called.
-     * @attention waits for a running kommpot search to end, which cannot be cut short; its found
-     * devices are dropped. Must not be called from a search callback, which stop() would wait for.
+     * @attention waits for a running search or probe, which cannot be cut short; what a stop
+     * keeps is described in run_enumeration(). Must not be called from a search callback, which
+     * stop() would wait for.
      */
     auto stop() -> void;
 

@@ -5,7 +5,9 @@
 #include <logging.h>
 
 #include <algorithm>
+#include <string>
 #include <type_traits>
+#include <utility>
 
 auto device_registry::open() -> bool
 {
@@ -189,12 +191,24 @@ auto device_registry::integrate_locked(strips found, const sokketter::device_fil
     }
 
     /**
-     * Sort the database by device name.
+     * @brief sorts the database by device name. Each name is read once, since a strip can be
+     * renamed on another thread at any time: a name changing between two comparisons would break
+     * the sort. The stable sort keeps strips of the same name in a fixed order.
      */
-    std::sort(m_strips.begin(), m_strips.end(),
-        [](const std::shared_ptr<power_strip_base> &a, const std::shared_ptr<power_strip_base> &b) {
-            return a->info().settings.name < b->info().settings.name;
-        });
+    std::vector<std::pair<std::string, std::shared_ptr<power_strip_base>>> by_name;
+    by_name.reserve(m_strips.size());
+    for (auto &strip : m_strips)
+    {
+        by_name.emplace_back(strip->info().settings.name, std::move(strip));
+    }
+
+    std::stable_sort(by_name.begin(), by_name.end(),
+        [](const auto &a, const auto &b) { return a.first < b.first; });
+
+    for (std::size_t index = 0; index < by_name.size(); ++index)
+    {
+        m_strips[index] = std::move(by_name[index].second);
+    }
 
     /**
      * @brief stored devices of the searched types that did not answer during this

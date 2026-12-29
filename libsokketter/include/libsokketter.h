@@ -429,6 +429,12 @@ namespace sokketter {
     {
         /**
          * @brief a fake strip for testing without hardware.
+         * @attention with LIBSOKKETTER_TEST_DEVICE_NUMBER set to a count from 0 to 1000 (any
+         * other value is ignored with a warning), devices(), device() and start_device_search()
+         * return only fake strips: devices() never waits for a search, device() returns a new
+         * fake strip for any TEST_SERIAL_NUMBER_<n>, and start_device_search() reports at once on
+         * the calling thread, whatever the filter. Fake strips are stored nowhere, are never
+         * forgotten, and do not depend on initialize() or deinitialize().
          */
         TEST = 0,
 
@@ -741,7 +747,8 @@ namespace sokketter {
      * Receives the whole list of known power strips, of every bus, each time it changed.
      *
      * @attention invoked on an enumeration thread with a private copy of the current device
-     * list, so it is safe to hold or iterate without racing with a concurrent enumeration.
+     * list, so it is safe to hold or iterate without racing with a concurrent enumeration
+     * (fake devices: see device_bus::TEST).
      */
     using device_callback =
         std::function<void(std::vector<std::shared_ptr<sokketter::power_strip>> &)>;
@@ -753,7 +760,7 @@ namespace sokketter {
      * unless a later request replaced it before it started or deinitialize() stopped it. No
      * status is reported after deinitialize() returns.
      *
-     * @attention invoked on an enumeration thread.
+     * @attention invoked on an enumeration thread (fake devices: see device_bus::TEST).
      */
     using status_callback = std::function<void(sokketter::enumeration_status)>;
 
@@ -769,10 +776,9 @@ namespace sokketter {
      * disconnected). A filter that includes no device type searches nothing, but still delivers
      * the stored devices once and reports enumeration_status::COMPLETED (see status_callback for
      * when a search ends without it).
-     * @attention with LIBSOKKETTER_TEST_DEVICE_NUMBER set, no search runs: the fake strips and the
+     * @attention with fake devices (see device_bus::TEST) no search runs: the fake strips and the
      * statuses LOOKING_FOR_NEW_USB_DEVICES, LOOKING_FOR_NEW_ETHERNET_DEVICES and COMPLETED are
-     * delivered at once on the calling thread, whatever the filter, and also after
-     * deinitialize().
+     * delivered at once on the calling thread.
      */
     auto EXPORTED start_device_search(
         const device_filter &filter, device_callback device_cb, status_callback status_cb) -> void;
