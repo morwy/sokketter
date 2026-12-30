@@ -1,0 +1,302 @@
+#ifndef DEVICE_ENUMERATOR_H
+#define DEVICE_ENUMERATOR_H
+
+#pragma once
+
+#include <device_registry.h>
+#include <device_search.h>
+#include <libsokketter.h>
+#include <third-party/kommpot/libkommpot/include/libkommpot.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+/**
+ * @brief runs device searches one at a time.
+ * @attention the callbacks of start() arrive on the search thread, never under a lock.
+ */
+class device_enumerator
+{
+public:
+    /**
+     * @brief creates an enumerator; no search runs until run() or start() is called.
+     * @param search finds the devices; must outlive the enumerator.
+     * @param registry receives the found strips; must outlive the enumerator.
+     */
+    device_enumerator(device_search &search, device_registry &registry);
+
+    /**
+     * @brief stops the enumerator: see stop().
+     */
+    ~device_enumerator();
+
+    /**
+     * @brief not copyable: the enumerator owns its search thread.
+     */
+    device_enumerator(const device_enumerator &) = delete;
+
+    /**
+     * @brief not copyable: the enumerator owns its search thread.
+     */
+    auto operator=(const device_enumerator &) -> device_enumerator & = delete;
+
+    /**
+     * @brief blocking enumeration on the caller's thread: probes last known addresses, runs one
+     * kommpot search over all buses of the filter and integrates the results into the database.
+     * Unlike start(), it does not detach stored strips of the buses it did not search, and it
+     * has no stop checks of its own. The database mutex is never held across blocking network or
+     * device I/O; the probe and the device creation/reattachment run against snapshots and the
+     * database mutations take the mutex only briefly.
+     * @param filter the buses to search.
+     * @return the whole database sorted by name, as a copy of the device pointers that stays
+     * valid independently of any concurrent enumeration.
+     * @attention waits for a running search of the enumerator first: only one runs at a time.
+     * Called from a search callback, it returns the known strips without searching, as waiting for
+     * the search that runs the callback would never end.
+     */
+    auto run(const sokketter::device_filter &filter = {})
+        -> std::vector<std::shared_ptr<sokketter::power_strip>>;
+
+    /**
+     * @brief searches on the search thread; the latest request waiting behind a running search,
+     * blocking or not, wins.
+     * @param filter the buses to search; stored strips of the other buses are detached.
+     * @param device_cb receives the whole list of known strips each time it changed.
+     * @param status_cb receives the progress of the search, ending with COMPLETED unless a later
+     * request replaced it before it started or stop() ended it; no status is reported after
+     * stop() returns.
+     */
+    auto start(const sokketter::device_filter &filter, sokketter::device_callback device_cb,
+        sokketter::status_callback status_cb) -> void;
+
+    /**
+     * @brief stops for good: drops a waiting request, joins the search thread, then waits for a
+     * running run(). Afterwards start() and run() search nothing until resume() is called.
+     * @attention waits for a running search or probe, which cannot be cut short; what a stop
+     * keeps is described in run_enumeration(). Must not be called from a search callback, which
+     * stop() would wait for.
+     */
+    auto stop() -> void;
+
+    /**
+     * @brief lets start() and run() search again after stop().
+     * @attention only once the device search is started again, so that no search reaches a
+     * search layer that is torn down.
+     */
+    auto resume() -> void;
+
+private:
+    /**
+     * @brief finds the devices.
+     */
+    device_search &m_search;
+
+    /**
+     * @brief receives the found strips.
+     */
+    device_registry &m_registry;
+
+    /**
+     * @brief a single device enumeration request: the filter plus the callbacks bound to the run
+     * itself, so that a new request can never overwrite (or race with) the callbacks of a run
+     * that is still delivering results.
+     */
+    struct enumeration_request
+    {
+        /**
+         * @brief the buses to search.
+         */
+        sokketter::device_filter filter;
+
+        /**
+         * @brief receives the whole list of known strips each time it changed.
+         */
+        sokketter::device_callback device_cb;
+
+        /**
+         * @brief receives the progress of the search.
+         */
+        sokketter::status_callback status_cb;
+    };
+
+    /**
+     * @brief guards m_search_thread while it is started or joined.
+     */
+    std::mutex m_search_thread_mutex;
+
+    /**
+     * @brief worker thread running the blocking device enumeration (last known address probe and
+     * the kommpot search), so that the calling thread (e.g. the Qt GUI thread) returns
+     * immediately. Every search it runs is blocking, so m_search_running means that an
+     * enumeration is running from start to finish.
+     */
+    std::thread m_search_thread;
+
+    /**
+     * @brief true from the start of an enumeration on the search thread until the search thread
+     * has finished its last enumeration.
+     */
+    std::atomic_bool m_search_running = false;
+
+    /**
+     * @brief debounce slot for a request that arrived while an enumeration was already running.
+     * The latest request wins and is executed exactly once when the running enumeration
+     * completes, so that a refresh request is never silently swallowed. Guarded by
+     * m_enumeration_pending_mutex, which the search thread also acquires between enumerations to
+     * consume a pending request; both clearing m_search_running and queueing a request hold this
+     * mutex, so that a request arriving right at the end of an enumeration cannot be lost.
+     */
+    bool m_has_pending_request = false;
+
+    /**
+     * @brief the request waiting behind the running enumeration; valid while
+     * m_has_pending_request is set.
+     */
+    std::shared_ptr<const enumeration_request> m_pending_request;
+
+    /**
+     * @brief guards the pending request, the end of an enumeration and m_blocking_run.
+     */
+    std::mutex m_enumeration_pending_mutex;
+
+    /**
+     * @brief true while run() searches; guarded by m_enumeration_pending_mutex.
+     */
+    bool m_blocking_run = false;
+
+    /**
+     * @brief signalled whenever a search ends, so that a waiting run() can start and stop() can
+     * return.
+     */
+    std::condition_variable m_search_idle_cv;
+
+    /**
+     * @brief set by stop(), cleared by resume(); guarded by m_enumeration_pending_mutex.
+     */
+    bool m_is_stopped = false;
+
+    /**
+     * @brief the blocking search of run(), once no other search runs.
+     * @param filter the buses to search.
+     * @return the whole database sorted by name, without the strips the filter leaves out.
+     */
+    auto run_blocking(const sokketter::device_filter &filter)
+        -> std::vector<std::shared_ptr<sokketter::power_strip>>;
+
+    /**
+     * @brief whether stop() was called and resume() not yet.
+     * @return true while the enumerator is stopped.
+     */
+    auto is_stopped() -> bool;
+
+    /**
+     * @brief reports a status of a search unless stop() was called, and tells whether the search
+     * may go on.
+     * @param request the request whose status callback receives the status.
+     * @param status the status to report.
+     * @return false if stop() was called before or while the status was reported: the search
+     * returns without starting the step the status announces.
+     */
+    auto report_unless_stopped(
+        const enumeration_request &request, sokketter::enumeration_status status) -> bool;
+
+    /**
+     * @brief ends the blocking search of run(), and starts a background search that was requested
+     * meanwhile.
+     */
+    auto finish_blocking_run() -> void;
+
+    /**
+     * @brief starts the search thread for a request.
+     * @param request the first request the thread runs; it then runs the pending ones.
+     * @attention the caller holds m_search_thread_mutex and has set m_search_running.
+     */
+    auto launch_search_thread_locked(const std::shared_ptr<const enumeration_request> &request)
+        -> void;
+
+    /**
+     * @brief runs one enumeration on the search thread: the USB search, the last known address
+     * probe and the network search, all blocking, so that nothing it started still runs when it
+     * returns.
+     *
+     * Stop rules for every step: a stop is checked before each status report, again before the
+     * search or probe that status announces (both through report_unless_stopped()), after each
+     * search and after the probe's save. It is never checked between the probe and its save, nor
+     * between a detach or an integration and the list that reports it. A stop ends the
+     * enumeration at the next check; a search or probe already running is waited for, since
+     * neither can be cut short.
+     * @param request the request (filter plus run callbacks) to execute.
+     */
+    auto run_enumeration(const std::shared_ptr<const enumeration_request> &request) -> void;
+
+    /**
+     * @brief probes the last known addresses of the stored network devices before the regular
+     * network search.
+     *
+     * Every communication that answers is associated with a stored device by identity (MAC), so a
+     * device is only re-attached when its MAC address still matches. A host with a foreign
+     * identity at a probed address is ignored here; the regular search picks it up if it is a
+     * supported device, while the stored device itself is searched for again. A stored device that
+     * answers at an address different from its stored one (moved device or kommpot address
+     * normalization) adopts the new address.
+     *
+     * @param database snapshot of the stored devices to build the probes from.
+     * @param filter stating which device types are being enumerated.
+     * @param handled_ids receives the identities re-attached during the probe.
+     * @return true when the database must be saved (a device adopted a new address), false
+     * otherwise.
+     * @attention the probe does not structurally modify the database: it works on a snapshot
+     * of the registry.
+     */
+    auto probe_last_known_addresses(const device_registry::strips &database,
+        const sokketter::device_filter &filter, std::set<std::string> &handled_ids) -> bool;
+
+    /**
+     * @brief turns the communications reported by an enumeration into devices without touching
+     * the structure of the database: a fresh device is created through the factory (which opens
+     * the communication and performs the device I/O), a communication of a device that was
+     * already reattached at its last known address during this enumeration run is skipped, and
+     * the communication of an already stored device reattaches that stored device (adopting the
+     * new last known address when it moved). The devices that were not stored before are
+     * collected in new_devices for the caller to hand to the registry.
+     *
+     * @param communications the communications found by the enumeration.
+     * @param handled_ids in/out: the identities re-attached via their last known address during
+     * this enumeration run; the identities of the stored devices reattached here are added, so
+     * that a later detach sweep knows the device answered in this run.
+     * @param new_devices receives the freshly created devices that are not yet in the database.
+     * @return true when a reattached stored device adopted a new address, meaning the database
+     * must be saved, false otherwise.
+     * @attention performs blocking device I/O on a snapshot of the registry; each device object
+     * serializes access to its own mutable state through its state mutex.
+     */
+    auto create_and_reattach(
+        const std::vector<std::shared_ptr<kommpot::device_communication>> &communications,
+        std::set<std::string> &handled_ids, device_registry::strips &new_devices) -> bool;
+
+    /**
+     * @brief processes the communications reported by an enumeration.
+     *
+     * @param communications the communications found by the enumeration.
+     * @param handled_ids in/out: the identities re-attached via their last known address during
+     * this enumeration run; the identities of the stored devices reattached through
+     * create_and_reattach are added, so that the detach sweep below does not disconnect a device
+     * that answered in this run.
+     * @param searched the buses this enumeration searched; used by the detach sweep
+     * to disconnect the stored devices of these types that did not answer.
+     * @param device_cb the callback bound to the enumeration run that received the
+     * communications, notified with the updated database.
+     */
+    auto new_devices_received(
+        std::vector<std::shared_ptr<kommpot::device_communication>> communications,
+        std::set<std::string> &handled_ids, const sokketter::device_filter &searched,
+        const sokketter::device_callback &device_cb) -> void;
+};
+
+#endif // DEVICE_ENUMERATOR_H

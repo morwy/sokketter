@@ -28,7 +28,7 @@ namespace mcp_ui {
         if (widget->window() != modal)
         {
             throw mcp_tool_error(
-                "A modal dialog ('" + to_std(modal->windowTitle()) +
+                "A modal dialog ('" + dialog_label(modal) +
                 "') is open and blocks the rest of the UI; use answer_dialog first.");
         }
     }
@@ -132,7 +132,7 @@ namespace mcp_ui {
         auto *row_widget = list->itemWidget(list->item(row));
         if (const auto *power_strip = qobject_cast<PowerStripListItem *>(row_widget))
         {
-            return "power_strip:" + power_strip->configuration().id;
+            return "power_strip:" + power_strip->info().id;
         }
 
         if (const auto *socket = qobject_cast<SocketListItem *>(row_widget))
@@ -277,15 +277,15 @@ namespace mcp_ui {
             auto *row_widget = resolved.list->itemWidget(resolved.list->item(resolved.row));
             if (const auto *power_strip = qobject_cast<PowerStripListItem *>(row_widget))
             {
-                const auto &configuration = power_strip->configuration();
-                row_subject = "power strip '" + configuration.name + "' (" + configuration.id + ")";
+                const auto &info = power_strip->info();
+                row_subject = "power strip '" + info.settings.name + "' (" + info.id + ")";
             }
             else if (const auto *socket = qobject_cast<SocketListItem *>(row_widget))
             {
-                const auto &configuration = socket->power_strip_configuration();
+                const auto &info = socket->power_strip_info();
                 row_subject = "socket " + std::to_string(socket->socket_index() + 1) + " '" +
                               socket->socket_configuration().name + "' of power strip '" +
-                              configuration.name + "' (" + configuration.id + ")";
+                              info.settings.name + "' (" + info.id + ")";
             }
             else
             {

@@ -10,8 +10,8 @@
 
 #include <database_storage.h>
 #include <devices/power_strip_base.h>
-#include <devices/power_strip_factory.h>
-#include <devices/test_device.h>
+#include <devices/power_strip_models.h>
+#include <devices/test_devices.h>
 #include <sokketter_core.h>
 #include <spdlog/spdlog.h>
 #include <third-party/kommpot/libkommpot/include/libkommpot.h>
@@ -26,14 +26,9 @@ auto sokketter::deinitialize() -> bool
     return sokketter_core::instance().deinitialize();
 }
 
-auto sokketter::settings() noexcept -> sokketter::settings_structure
-{
-    return sokketter_core::instance().settings();
-}
-
 auto sokketter::set_settings(const settings_structure &settings) noexcept -> void
 {
-    sokketter_core::instance().set_settings(settings);
+    sokketter_core::instance().logging().configure(settings);
 }
 
 auto sokketter::storage_path() -> std::filesystem::path
@@ -60,32 +55,6 @@ auto sokketter::storage_path() -> std::filesystem::path
 auto sokketter::logs_path() -> std::filesystem::path
 {
     return storage_path() / "logs";
-}
-
-// The upper bound on the number of fake test devices that may be requested through the
-// LIBSOKKETTER_TEST_DEVICE_NUMBER environment variable. Keeps the reserve() call in
-// sokketter::devices() provably bounded.
-static constexpr size_t LIBSOKKETTER_MAX_TEST_DEVICE_NUMBER = 1000;
-
-auto get_requested_test_device_number() -> std::optional<size_t>
-{
-    const char *value = std::getenv("LIBSOKKETTER_TEST_DEVICE_NUMBER");
-    if (value == nullptr)
-    {
-        return std::nullopt;
-    }
-
-    size_t number = 0;
-    const auto *end = value + std::strlen(value);
-    const auto [ptr, ec] = std::from_chars(value, end, number);
-    if (ec != std::errc{} || ptr != end || number > LIBSOKKETTER_MAX_TEST_DEVICE_NUMBER)
-    {
-        SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
-            "Ignoring invalid LIBSOKKETTER_TEST_DEVICE_NUMBER value: {}.", value);
-        return std::nullopt;
-    }
-
-    return number;
 }
 
 sokketter::version_information::version_information(const uint8_t major, const uint8_t minor,
@@ -136,140 +105,46 @@ auto sokketter::version() noexcept -> sokketter::version_information
 
 auto sokketter::release_link() -> std::string
 {
-    return sokketter_core::instance().release_link();
-}
-
-auto sokketter::is_new_release_available(std::string &latest_version) -> bool
-{
-    return sokketter_core::instance().is_new_release_available(latest_version);
+    return update_checker::RELEASE_LINK;
 }
 
 auto sokketter::check_for_update_async() -> void
 {
-    sokketter_core::instance().check_for_update_async();
+    sokketter_core::instance().updates().check_async();
 }
 
 auto sokketter::last_update_check_status() -> update_check_status
 {
-    return sokketter_core::instance().last_update_check_status();
+    return sokketter_core::instance().updates().last_status();
 }
 
-sokketter::socket::socket(const socket_configuration &configuration)
+auto sokketter::operation_result_to_string(operation_result result) -> std::string
 {
-    m_configuration = configuration;
-}
-
-sokketter::socket::socket(const size_t index, std::function<bool(size_t, bool)> power_cb,
-    std::function<std::optional<bool>(size_t)> status_cb)
-    : m_index(index)
-    , m_power_cb(power_cb)
-    , m_status_cb(status_cb)
-{}
-
-auto sokketter::socket::configuration() const noexcept -> const socket_configuration &
-{
-    return m_configuration;
-}
-
-auto sokketter::socket::configure(const socket_configuration &configuration) -> void
-{
-    m_configuration = configuration;
-}
-
-auto sokketter::socket::power(const bool &on) const noexcept -> bool
-{
-    if (m_power_cb == nullptr)
+    switch (result)
     {
-        SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
-            "Trying to change state of socket {} to {} without set callback!",
-            this->configuration().name, on ? "on" : "off");
-        return false;
+    case operation_result::OK:
+        return "done";
+    case operation_result::NOT_CONNECTED:
+        return "the device is not connected";
+    case operation_result::UNREACHABLE:
+        return "the device could not be reached";
+    case operation_result::TRANSFER_FAILED:
+        return "the device did not answer correctly";
+    case operation_result::PASSWORD_MISSING:
+        return "the device needs a password, but none is stored";
+    case operation_result::PASSWORD_REJECTED:
+        return "the device did not accept the password";
+    case operation_result::INVALID_SOCKET:
+        return "the device has no such socket";
+    case operation_result::NOT_SUPPORTED:
+        return "the device does not support this";
+    case operation_result::NOT_SAVED:
+        return "done, but the change could not be saved";
+    case operation_result::FORGOTTEN:
+        return "the device was removed from the device list";
     }
 
-    return m_power_cb(m_index, on);
-}
-
-auto sokketter::socket::toggle() const noexcept -> bool
-{
-    if (m_power_cb == nullptr)
-    {
-        SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
-            "Trying to change state of socket {} without set callback!",
-            this->configuration().name);
-        return false;
-    }
-
-    /**
-     * @attention without a known current state the toggle target is unknown: switching to "on"
-     * as if the socket were off could power a socket that is already on, or leave it unchanged.
-     */
-    const auto powered_on = power_state();
-    if (!powered_on.has_value())
-    {
-        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER,
-            "Cannot toggle socket {}: its current state could not be read.",
-            this->configuration().name);
-        return false;
-    }
-
-    return m_power_cb(m_index, !powered_on.value());
-}
-
-auto sokketter::socket::is_powered_on() const noexcept -> bool
-{
-    return power_state().value_or(false);
-}
-
-auto sokketter::socket::power_state() const noexcept -> std::optional<bool>
-{
-    if (m_status_cb == nullptr)
-    {
-        SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
-            "Trying to check status of socket {} without set callback!",
-            this->configuration().name);
-        return std::nullopt;
-    }
-
-    return m_status_cb(m_index);
-}
-
-auto sokketter::socket::to_string() const noexcept -> std::string
-{
-    const auto state = power_state();
-    const std::string status = !state.has_value() ? "unknown" : (state.value() ? "on" : "off");
-
-    return this->configuration().name + std::string(", status: ") + status;
-}
-
-auto sokketter::power_strip_type_to_string(const power_strip_type &type) -> std::string
-{
-    switch (type)
-    {
-    case power_strip_type::TEST_DEVICE: {
-        return "TEST DEVICE";
-    }
-    case power_strip_type::GEMBIRD_MSIS_PM: {
-        return "Gembird MSIS-PM";
-    }
-    case power_strip_type::GEMBIRD_SIS_PM: {
-        return "Gembird SIS-PM";
-    }
-    case power_strip_type::GEMBIRD_MSIS_PM_2: {
-        return "Gembird MSIS-PM (2)";
-    }
-    case power_strip_type::ENERGENIE_EG_PMS: {
-        return "Energenie EG-PMS";
-    }
-    case power_strip_type::ENERGENIE_EG_PMS2: {
-        return "Energenie EG-PMS2";
-    }
-    case power_strip_type::ENERGENIE_EG_PMXX_LAN: {
-        return "Energenie EG-PMxx-LAN";
-    }
-    default: {
-        return "Unknown";
-    }
-    }
+    return "unknown result";
 }
 
 auto sokketter::power_strip_authentication_type_to_string(
@@ -289,192 +164,108 @@ auto sokketter::power_strip_authentication_type_to_string(
     }
 }
 
-auto sokketter::power_strip_authentication::is_valid() const -> bool
-{
-    switch (type)
-    {
-    default:
-    case power_strip_authentication_type::UNKNOWN: {
-        return false;
-    }
-    case power_strip_authentication_type::NONE: {
-        return true;
-    }
-    case power_strip_authentication_type::PASSWORD_ONLY: {
-        return !password.empty();
-    }
-    }
-}
-
-auto sokketter::power_strip::configuration() const -> power_strip_configuration
-{
-    return m_configuration;
-}
-
-auto sokketter::power_strip::configure(const power_strip_configuration &configuration) -> void
-{
-    m_configuration = configuration;
-}
-
-auto sokketter::power_strip::save() const -> void
-{
-    sokketter_core::instance().save_database();
-}
-
-auto sokketter::power_strip::try_authenticate() -> bool
-{
-    return false;
-}
-
 auto sokketter::power_strip::is_connected() const -> bool
 {
-    return false;
-}
-
-auto sokketter::power_strip::detach() -> void
-{
-    //  @attention no-op by default: the built-in device classes override this and clear their
-    //  communication state under their state mutex.
-}
-
-auto sokketter::power_strip::sockets() -> std::vector<sokketter::socket> &
-{
-    return m_sockets;
-}
-
-auto sokketter::power_strip::sockets() const -> const std::vector<sokketter::socket> &
-{
-    return m_sockets;
-}
-
-auto sokketter::power_strip::socket(const size_t &index)
-    -> const std::optional<std::reference_wrapper<sokketter::socket>>
-{
-    return std::nullopt;
+    return info().is_connected;
 }
 
 auto sokketter::power_strip::to_string() const -> std::string
 {
-    const auto configuration = this->configuration();
+    const auto info = this->info();
 
-    std::string text = configuration.name + " (" + power_strip_type_to_string(configuration.type) +
-                       ", " + configuration.id;
+    std::string text = info.settings.name + " (" + info.model + ", " + info.id;
 
     /**
      * @brief report the live connection state rather than the mere presence of an address: a
      * device that went offline keeps its last known address (so the next enumeration probes it
      * there first and searches again) but must not read as "available at ...".
      */
-    if (!is_connected() || configuration.address.empty())
+    if (!info.is_connected || info.address.empty())
     {
         text += ", disconnected)";
     }
     else
     {
-        text += ", available at " + configuration.address + ")";
+        text += ", available at " + info.address + ")";
     }
 
     return text;
 }
 
+auto sokketter::device_filter::includes(device_bus bus) const -> bool
+{
+    switch (bus)
+    {
+    case device_bus::USB:
+        return usb;
+    case device_bus::ETHERNET:
+        return ethernet;
+    case device_bus::TEST:
+    default:
+        return true;
+    }
+}
+
 auto sokketter::devices(const device_filter &filter)
     -> std::vector<std::shared_ptr<sokketter::power_strip>>
 {
-    if (const auto requested_test_device_number = get_requested_test_device_number();
-        requested_test_device_number.has_value())
+    if (const auto requested_number = test_devices::requested_number();
+        requested_number.has_value())
     {
-        std::vector<std::shared_ptr<sokketter::power_strip>> devices;
-        devices.reserve(*requested_test_device_number);
-
-        SPDLOG_LOGGER_DEBUG(
-            SOKKETTER_LOGGER, "Requested debug devices: {}.", *requested_test_device_number);
-
-        for (size_t device_index = 0; device_index < *requested_test_device_number; ++device_index)
-        {
-            devices.push_back(std::make_shared<test_device>(device_index));
-        }
-
-        return devices;
+        return test_devices::create(*requested_number);
     }
 
-    return sokketter_core::instance().devices(filter);
+    return sokketter_core::instance().enumerator().run(filter);
 }
 
-auto sokketter::devices(
+auto sokketter::start_device_search(
     const device_filter &filter, device_callback device_cb, status_callback status_cb) -> void
 {
-    if (const auto requested_test_device_number = get_requested_test_device_number();
-        requested_test_device_number.has_value())
+    if (const auto requested_number = test_devices::requested_number();
+        requested_number.has_value())
     {
-        std::vector<std::shared_ptr<sokketter::power_strip>> devices;
-        devices.reserve(*requested_test_device_number);
+        auto devices = test_devices::create(*requested_number);
 
-        SPDLOG_LOGGER_DEBUG(
-            SOKKETTER_LOGGER, "Requested debug devices: {}.", *requested_test_device_number);
-
-        for (size_t device_index = 0; device_index < *requested_test_device_number; ++device_index)
+        /**
+         * @brief either callback may be empty, as on the real search.
+         */
+        if (status_cb)
         {
-            devices.push_back(std::make_shared<test_device>(device_index));
+            status_cb(enumeration_status::LOOKING_FOR_NEW_USB_DEVICES);
+            status_cb(enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
         }
 
-        status_cb(enumeration_status::LOOKING_FOR_NEW_USB_DEVICES);
-        status_cb(enumeration_status::LOOKING_FOR_NEW_ETHERNET_DEVICES);
+        if (device_cb)
+        {
+            device_cb(devices);
+        }
 
-        device_cb(devices);
-
-        status_cb(enumeration_status::COMPLETED);
+        if (status_cb)
+        {
+            status_cb(enumeration_status::COMPLETED);
+        }
 
         return;
     }
 
-    sokketter_core::instance().devices(filter, device_cb, status_cb);
-}
-
-auto sokketter::device(const size_t &index) -> std::shared_ptr<sokketter::power_strip>
-{
-    if (get_requested_test_device_number().has_value())
-    {
-        SPDLOG_LOGGER_DEBUG(SOKKETTER_LOGGER, "Creating debug device at index {}.", index);
-        return std::make_shared<test_device>(index);
-    }
-
-    return sokketter_core::instance().device(index);
+    sokketter_core::instance().enumerator().start(filter, device_cb, status_cb);
 }
 
 auto sokketter::device(const std::string &serial_number) -> std::shared_ptr<sokketter::power_strip>
 {
-    if (get_requested_test_device_number().has_value())
+    if (test_devices::requested_number().has_value())
     {
-        const std::string test_device_prefix = "TEST_SERIAL_NUMBER_";
-        if (serial_number.rfind(test_device_prefix, 0) == 0)
-        {
-            try
-            {
-                size_t index = std::stoul(serial_number.substr(test_device_prefix.length()));
-                return std::make_shared<test_device>(index);
-            }
-            catch (const std::invalid_argument &)
-            {
-                SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
-                    "Failed reading test device index from the provided serial number {}!",
-                    serial_number);
-                return nullptr;
-            }
-            catch (const std::out_of_range &)
-            {
-                SPDLOG_LOGGER_WARN(SOKKETTER_LOGGER,
-                    "Failed reading test device index from the provided serial number {}!",
-                    serial_number);
-                return nullptr;
-            }
-        }
-
-        SPDLOG_LOGGER_ERROR(SOKKETTER_LOGGER, "No device was created.");
-
-        return nullptr;
+        return test_devices::find(serial_number);
     }
 
-    return sokketter_core::instance().device(serial_number);
+    auto device = sokketter_core::instance().registry().find(serial_number);
+    if (device == nullptr)
+    {
+        SPDLOG_LOGGER_WARN(
+            SOKKETTER_LOGGER, "No device found with serial number {}.", serial_number);
+    }
+
+    return device;
 }
 
 auto sokketter::enumeration_status_to_string(const enumeration_status &status) noexcept
@@ -502,7 +293,8 @@ auto sokketter::enumeration_status_to_string(const enumeration_status &status) n
     }
 }
 
-auto sokketter::forget_device(std::shared_ptr<power_strip> &device) -> void
+auto sokketter::forget_device(const std::shared_ptr<power_strip> &device) -> operation_result
 {
-    sokketter_core::instance().remove_device(device);
+    return sokketter_core::instance().registry().forget(device) ? operation_result::OK
+                                                                : operation_result::NOT_SAVED;
 }

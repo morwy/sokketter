@@ -38,9 +38,15 @@ auto main(int argc, char *argv[]) -> int
         std::cerr << "Unexpected error: " << e.what() << std::endl;
     }
 
+    /**
+     * @attention a session whose devices.json could not be read only warns: the command itself
+     * ran, and a command with a lasting change already failed when its change was not saved.
+     */
     if (!sokketter::deinitialize())
     {
-        std::cerr << "Failed to deinitialize sokketter." << std::endl;
+        std::cerr << "Warning: the device list '"
+                  << (sokketter::storage_path() / "devices.json").string()
+                  << "' could not be read, so it was left unchanged." << std::endl;
     }
 
     return return_code;

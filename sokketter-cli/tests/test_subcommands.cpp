@@ -1,5 +1,6 @@
 #include "cli_parser.h"
 #include "libsokketter.h"
+#include "socket_status_text.h"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -28,64 +29,39 @@ namespace {
     }
 
     /**
-     * @brief mirrors the CLI's client-side visibility rule: devices whose type bits intersect the
-     * filter are visible, and TEST_DEVICE is always visible because the library returns fake
-     * devices regardless of the filter.
+     * @brief the buses a CLI --include-device-types selection searches.
      */
-    bool is_visible_device(const std::shared_ptr<sokketter::power_strip> &device,
-        const sokketter::power_strip_type &included_types)
+    sokketter::device_filter bus_filter(bool usb, bool ethernet)
     {
-        using underlying_type = std::underlying_type_t<sokketter::power_strip_type>;
-
-        const auto device_type = static_cast<underlying_type>(device->configuration().type);
-        const auto test_device_type =
-            static_cast<underlying_type>(sokketter::power_strip_type::TEST_DEVICE);
-
-        return device_type == test_device_type
-            || (device_type & static_cast<underlying_type>(included_types)) != 0;
+        sokketter::device_filter filter;
+        filter.usb = usb;
+        filter.ethernet = ethernet;
+        return filter;
     }
 
     std::shared_ptr<sokketter::power_strip> first_available_device()
     {
-        sokketter::device_filter filter;
-        filter.included_types = sokketter::power_strip_type::USB_DEVICES;
-
-        for (const auto &device : sokketter::devices(filter))
+        for (const auto &device : sokketter::devices(bus_filter(true, false)))
         {
-            if (is_visible_device(device, filter.included_types))
-            {
-                return device;
-            }
+            return device;
         }
 
         return nullptr;
     }
 
     /**
-     * @brief mirrors the CLI's visible_devices(): enumerate through the library with the given
-     * filter, then apply the client-side visibility rule (TEST_DEVICE stays visible regardless).
+     * @brief the devices the CLI lists for the given selection, in its order: the library returns
+     * the strips the filter includes, fake strips always.
      */
     std::vector<std::shared_ptr<sokketter::power_strip>> visible_devices_like_cli(
-        const sokketter::power_strip_type &included_types)
+        const sokketter::device_filter &filter)
     {
-        sokketter::device_filter filter;
-        filter.included_types = included_types;
-
-        std::vector<std::shared_ptr<sokketter::power_strip>> visible;
-        for (const auto &device : sokketter::devices(filter))
-        {
-            if (is_visible_device(device, filter.included_types))
-            {
-                visible.push_back(device);
-            }
-        }
-
-        return visible;
+        return sokketter::devices(filter);
     }
 
-    bool any_device_available(const sokketter::power_strip_type &included_types)
+    bool any_device_available(const sokketter::device_filter &filter)
     {
-        return !visible_devices_like_cli(included_types).empty();
+        return !visible_devices_like_cli(filter).empty();
     }
 
     /**
@@ -93,10 +69,9 @@ namespace {
      * filter semantics. The default matches the CLI's default USB-only display filter.
      */
     std::string expected_list_output(
-        const sokketter::power_strip_type &included_types =
-            sokketter::power_strip_type::USB_DEVICES)
+        const sokketter::device_filter &filter = bus_filter(true, false))
     {
-        const auto visible = visible_devices_like_cli(included_types);
+        const auto visible = visible_devices_like_cli(filter);
 
         if (visible.empty())
         {
@@ -133,11 +108,11 @@ namespace {
             return output.str();
         }
 
-        size_t socket_index = 1;
-        for (const auto &socket : device->sockets())
+        const size_t socket_count = device->info().settings.sockets.size();
+        for (size_t socket = 0; socket < socket_count; ++socket)
         {
-            output << "  Socket " << socket_index << ": " << socket.to_string() << "\n";
-            ++socket_index;
+            output << "  Socket " << socket + 1 << ": " << socket_status_text(device, socket)
+                   << "\n";
         }
 
         return output.str();
@@ -152,12 +127,10 @@ namespace {
             return output.str();
         }
 
-        size_t socket_index = 1;
-        for (const auto &socket : device->sockets())
+        const size_t socket_count = device->info().settings.sockets.size();
+        for (size_t socket = 0; socket < socket_count; ++socket)
         {
-            (void)socket;
-            output << "  Socket " << socket_index << ": " << action << "\n";
-            ++socket_index;
+            output << "  Socket " << socket + 1 << ": " << action << "\n";
         }
 
         return output.str();
@@ -174,8 +147,7 @@ namespace {
 
         for (const auto index : indices)
         {
-            const auto &socket = device->sockets().at(index - 1);
-            output << "  Socket " << index << ": " << socket.to_string() << "\n";
+            output << "  Socket " << index << ": " << socket_status_text(device, index - 1) << "\n";
         }
 
         return output.str();
@@ -363,8 +335,7 @@ TEST(cli_subcommand_tests, list_include_ethernet_device_types_is_case_insensitiv
      * exact content, not merely by lower/upper equality. The expectation must be built while the
      * fake-device env var is still set, otherwise it reflects real persisted hardware.
      */
-    const auto expected_output =
-        expected_list_output(sokketter::power_strip_type::ETHERNET_DEVICES);
+    const auto expected_output = expected_list_output(bus_filter(false, true));
 
     unset_test_device_number();
 
@@ -408,8 +379,7 @@ TEST(cli_subcommand_tests, list_include_lan_device_types_is_case_insensitive)
      * the expected content is deterministic. The expectation must be built while the fake-device
      * env var is still set, otherwise it reflects real persisted hardware.
      */
-    const auto expected_output =
-        expected_list_output(sokketter::power_strip_type::ETHERNET_DEVICES);
+    const auto expected_output = expected_list_output(bus_filter(false, true));
 
     unset_test_device_number();
 
@@ -640,7 +610,7 @@ TEST(cli_subcommand_tests, test_power_status_via_serial)
         GTEST_SKIP() << "no device is available";
     }
 
-    const std::string serial = device->configuration().id;
+    const std::string serial = device->info().id;
 
     std::vector<std::string> arguments = {
         "sokketter-cli", "power", "status", "--device-with-serial", serial, "--sockets", "1"};
@@ -873,9 +843,8 @@ TEST(cli_subcommand_tests, test_power_too_big_socket_index)
 
     ASSERT_EQ(return_code, EXIT_FAILURE);
     ASSERT_EQ(out, "");
-    ASSERT_EQ(err,
-        "Socket index 99 is out of range (valid range: 1-" +
-            std::to_string(device->sockets().size()) + ").\n");
+    ASSERT_EQ(err, "Socket index 99 is out of range (valid range: 1-" +
+                       std::to_string(device->info().settings.sockets.size()) + ").\n");
 }
 
 TEST(cli_subcommand_tests, test_power_zero_socket_index)
@@ -900,9 +869,8 @@ TEST(cli_subcommand_tests, test_power_zero_socket_index)
 
     ASSERT_EQ(return_code, EXIT_FAILURE);
     ASSERT_EQ(out, "");
-    ASSERT_EQ(err,
-        "Socket index 0 is out of range (valid range: 1-" +
-            std::to_string(device->sockets().size()) + ").\n");
+    ASSERT_EQ(err, "Socket index 0 is out of range (valid range: 1-" +
+                       std::to_string(device->info().settings.sockets.size()) + ").\n");
 }
 
 TEST(cli_subcommand_tests, test_power_negative_socket_index)
@@ -1470,9 +1438,8 @@ TEST(cli_subcommand_tests, power_validates_all_socket_indices_before_action)
 
     ASSERT_EQ(power_code, EXIT_FAILURE);
     ASSERT_EQ(power_out, "");
-    ASSERT_EQ(power_err,
-        "Socket index 99 is out of range (valid range: 1-" +
-            std::to_string(device->sockets().size()) + ").\n");
+    ASSERT_EQ(power_err, "Socket index 99 is out of range (valid range: 1-" +
+                             std::to_string(device->info().settings.sockets.size()) + ").\n");
 
     std::vector<char *> status_args = {(char *)"sokketter-cli", (char *)"power", (char *)"status",
         (char *)"-i", (char *)"1", (char *)"-s", (char *)"1"};
@@ -1612,8 +1579,7 @@ TEST(cli_subcommand_tests, list_include_ethernet_device_types_with_fake_devices)
     testing::internal::CaptureStderr();
 
     const auto &return_code = cli_parser::parse_and_process(args.size(), args.data());
-    const auto &expected_output =
-        expected_list_output(sokketter::power_strip_type::ETHERNET_DEVICES);
+    const auto &expected_output = expected_list_output(bus_filter(false, true));
 
     unset_test_device_number();
 
@@ -1637,8 +1603,7 @@ TEST(cli_subcommand_tests, list_include_lan_device_types_with_fake_devices)
     testing::internal::CaptureStderr();
 
     const auto &return_code = cli_parser::parse_and_process(args.size(), args.data());
-    const auto &expected_output =
-        expected_list_output(sokketter::power_strip_type::ETHERNET_DEVICES);
+    const auto &expected_output = expected_list_output(bus_filter(false, true));
 
     unset_test_device_number();
 

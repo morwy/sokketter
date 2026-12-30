@@ -10,6 +10,8 @@
 #include <optional>
 #include <string>
 
+class QWidget;
+
 /**
  * @file
  * @brief helpers shared by the MCP UI tools: text and JSON conversions and strict reading of
@@ -35,6 +37,13 @@ namespace mcp_ui {
      * @brief strips mnemonic ampersands so that "&Yes" matches "Yes".
      */
     auto plain_button_text(const QString &text) -> QString;
+
+    /**
+     * @brief the name a dialog is reported by: its title, else its object name, else the first
+     * line of a message box's text. macOS drops the title of message boxes, so the title alone
+     * would leave them nameless there.
+     */
+    auto dialog_label(const QWidget *dialog) -> std::string;
 
     auto optional_string(const json &arguments, const char *key) -> std::optional<std::string>;
 

@@ -17,22 +17,29 @@ auto main(int /*argc*/, char * /*argv*/[]) -> int
     {
         printf("  - %s.\n", device->to_string().c_str());
 
-        const auto &sockets = device->sockets();
-        for (size_t socket_index = 0; socket_index < sockets.size(); socket_index++)
+        const auto info = device->info();
+        for (size_t socket = 0; socket < info.settings.sockets.size(); socket++)
         {
-            const auto &socket = sockets[socket_index];
+            /**
+             * @brief "NAME, status: on/off/unknown", read from the device.
+             */
+            auto status = [&device, &info, socket]() {
+                const auto state = device->power_state(socket).is_on;
+                return info.settings.sockets[socket].name +
+                       ", status: " + (!state.has_value() ? "unknown" : (*state ? "on" : "off"));
+            };
 
-            socket.power(false);
+            (void)device->power(socket, false);
 
             std::this_thread::sleep_for(std::chrono::milliseconds(max_time_between_toggle_msec));
 
-            printf("      %zu: %s.\n", socket_index + 1, socket.to_string().c_str());
+            printf("      %zu: %s.\n", socket + 1, status().c_str());
 
-            socket.power(true);
+            (void)device->power(socket, true);
 
             std::this_thread::sleep_for(std::chrono::milliseconds(max_time_between_toggle_msec));
 
-            printf("      %zu: %s.\n", socket_index + 1, socket.to_string().c_str());
+            printf("      %zu: %s.\n", socket + 1, status().c_str());
         }
     }
 

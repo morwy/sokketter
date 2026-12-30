@@ -48,11 +48,13 @@ namespace {
      * GitHub request, so every subcommand test is at the mercy of the runner's persisted state.
      */
     auto default_update_check_cache_path() -> std::filesystem::path
-    { return std::filesystem::temp_directory_path() / "sokketter-cli-tests-update-check.json"; }
+    {
+        return std::filesystem::temp_directory_path() / "sokketter-cli-tests-update-check.json";
+    }
 
     /**
-     * @brief login/logout success paths call device save() (and deinitialize() persists the
-     * database), which writes devices.json under storage_path(); without redirecting the whole
+     * @brief login/logout success paths save the strip, which writes devices.json under
+     * storage_path(); without redirecting the whole
      * storage tree the unit suite rewrites the developer's real application database
      * (C:\ProgramData\sokketter and its POSIX equivalents).
      * @attention the directory is made unique per process so parallel ctest runs (each discovered
@@ -61,7 +63,7 @@ namespace {
     auto default_test_storage_path() -> std::filesystem::path
     {
         return std::filesystem::temp_directory_path() /
-            ("sokketter-cli-tests-storage-" + std::to_string(current_process_id()));
+               ("sokketter-cli-tests-storage-" + std::to_string(current_process_id()));
     }
 
     class cli_test_environment final : public testing::Environment
@@ -76,13 +78,22 @@ namespace {
 
             /**
              * @attention redirect before initialize(): the load() inside initialize() then reads
-             * the throwaway database instead of the developer's, and every save() during the test
-             * (login/logout) and the deinitialize() save() in TearDown() land there too.
+             * the throwaway database instead of the developer's, and every save during the test
+             * (login/logout) lands there too.
              */
             const auto &storage_dir = default_test_storage_path();
             std::filesystem::remove_all(storage_dir);
             std::filesystem::create_directories(storage_dir);
             set_env("LIBSOKKETTER_TEST_STORAGE_PATH", storage_dir.string().c_str());
+
+            /**
+             * @attention without a callback the library logs to the console, which would mix its
+             * messages into the stdout and stderr the tests compare exactly; the CLI's own main()
+             * is not run here, so logging is switched off instead.
+             */
+            sokketter::settings_structure settings;
+            settings.logging_level = sokketter::logging_level::OFF;
+            sokketter::set_settings(settings);
 
             ASSERT_TRUE(sokketter::initialize());
         }

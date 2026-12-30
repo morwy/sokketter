@@ -199,7 +199,7 @@ namespace mcp_ui {
                         std::string(is_double_click ? "Double-clicked " : "Clicked ") + label + ".";
                     if (auto *modal = QApplication::activeModalWidget())
                     {
-                        text += " The dialog '" + to_std(modal->windowTitle()) +
+                        text += " The dialog '" + dialog_label(modal) +
                                 "' is open now; answer it with answer_dialog.";
                     }
                     else
@@ -330,25 +330,24 @@ namespace mcp_ui {
                 }
 
                 QPointer<QAbstractButton> guard(button);
-                defer(main_window,
-                    [guard, log = "MCP answered dialog '" + to_std(dialog->windowTitle()) +
-                                  "' with '" + to_std(text) + "'."]() {
-                        if (guard != nullptr)
-                        {
-                            SPDLOG_LOGGER_INFO(APP_LOGGER, "{}", log);
-                            APP_LOGGER->flush();
-                            guard->click();
-                        }
-                    });
+                defer(main_window, [guard, log = "MCP answered dialog '" + dialog_label(dialog) +
+                                                 "' with '" + to_std(text) + "'."]() {
+                    if (guard != nullptr)
+                    {
+                        SPDLOG_LOGGER_INFO(APP_LOGGER, "{}", log);
+                        APP_LOGGER->flush();
+                        guard->click();
+                    }
+                });
 
-                return json::array({text_content("Clicked '" + to_std(text) + "' in dialog '" +
-                                                 to_std(dialog->windowTitle()) + "'.")});
+                return json::array({text_content(
+                    "Clicked '" + to_std(text) + "' in dialog '" + dialog_label(dialog) + "'.")});
             }
 
             available.push_back(to_std(text));
         }
 
-        std::string message = "Dialog '" + to_std(dialog->windowTitle()) + "' has no button '" +
+        std::string message = "Dialog '" + dialog_label(dialog) + "' has no button '" +
                               to_std(wanted) + "'. Available:";
         for (const auto &text : available)
         {

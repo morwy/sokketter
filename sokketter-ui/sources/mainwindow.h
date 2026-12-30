@@ -110,6 +110,14 @@ private:
     auto save_new_configuration() -> void;
     auto forget_selected_device() -> void;
 
+    /**
+     * @brief tells the user that a change took effect but could not be saved to devices.json.
+     * @param title the dialog's title.
+     * @param text what happened and what it means; it must not promise a later save, which never
+     * happens while devices.json could not be read.
+     */
+    auto warn_not_saved(const QString &title, const QString &text) -> void;
+
     auto populate_authentication_page(PowerStripListItem *item) -> void;
     auto initialize_settings_page() -> void;
     auto initialize_about_page() -> void;

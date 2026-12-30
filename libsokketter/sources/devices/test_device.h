@@ -3,51 +3,86 @@
 
 #pragma once
 
+#include <devices/power_strip_base.h>
 #include <libsokketter.h>
 #include <third-party/kommpot/libkommpot/include/libkommpot.h>
 
 #include <mutex>
 #include <optional>
 
-class test_device : public sokketter::power_strip
+/**
+ * @brief a fake power strip for testing without hardware.
+ */
+class test_device : public power_strip_base
 {
 public:
-    test_device(const size_t &index);
-    ~test_device();
+    /**
+     * @brief creates an attached fake strip.
+     * @param index the strip's number, which makes its serial number and name unique.
+     */
+    explicit test_device(const size_t &index);
 
-    [[nodiscard]] auto is_connected() const -> bool override;
+    /**
+     * @brief destroys the strip.
+     */
+    ~test_device() override;
 
-    [[nodiscard]] auto configuration() const -> sokketter::power_strip_configuration override;
+    /**
+     * @brief what every fake strip is; not in the model table, so that devices.json cannot hold
+     * one.
+     * @return the fake model.
+     */
+    static auto fake_model() -> const power_strip_model &;
 
-    auto configure(const sokketter::power_strip_configuration &configuration) -> void override;
+    /**
+     * @brief a fake strip is always reachable.
+     * @return true.
+     */
+    [[nodiscard]] auto is_attached() const -> bool override;
 
-    [[nodiscard]] auto try_authenticate() -> bool override;
+protected:
+    /**
+     * @brief records a socket's new state; fake strips with the same serial number share it.
+     * @param socket zero-based and in range.
+     * @param on true to switch it on, false to switch it off.
+     * @return OK.
+     */
+    auto write_power(size_t socket, bool on) -> sokketter::operation_result override;
 
-    [[nodiscard]] auto socket(const size_t &index)
-        -> const std::optional<std::reference_wrapper<sokketter::socket>> override;
+    /**
+     * @brief reads a socket's recorded state.
+     * @param socket zero-based and in range.
+     * @return the recorded state; with the opt-in test password, why the stored password was
+     * not accepted if it does not match.
+     */
+    auto read_power(size_t socket) -> sokketter::socket_reading override;
+
+    /**
+     * @brief without the opt-in test password a fake strip has no login.
+     * @param password the password to try.
+     * @return NOT_SUPPORTED without the opt-in test password; OK if the password matches it,
+     * otherwise PASSWORD_REJECTED.
+     */
+    auto check_password(const std::string &password) -> sokketter::operation_result override;
 
 private:
     /**
-     * @brief serializes the device configuration, mirroring power_strip_base's state mutex so
-     * that the thread-safety contract documented on sokketter::power_strip holds for test
-     * devices as well (they are read from the UI worker pool while the user may edit them).
-     */
-    mutable std::mutex m_state_mutex;
-
-    /**
      * @brief opt-in fake authentication password read from the LIBSOKKETTER_TEST_DEVICE_PASSWORD
      * environment variable at construction. When the variable is set, the device is configured
-     * with PASSWORD_ONLY authentication and try_authenticate() compares the configured password
+     * with PASSWORD_ONLY authentication and check_password() compares the given password
      * against the variable's value, letting authentication flows be exercised without hardware.
      */
     std::optional<std::string> m_authentication_password;
 
+    /**
+     * @brief the strip's number.
+     */
     size_t m_index = 0;
-    std::string m_serial_number = "TEST_SERIAL_NUMBER";
-    size_t m_socket_number = 4;
 
-    auto power_socket(size_t index, bool is_toggled) -> bool;
-    auto socket_status(size_t index) -> std::optional<bool>;
+    /**
+     * @brief the serial number; the index is appended at construction.
+     */
+    std::string m_serial_number = "TEST_SERIAL_NUMBER";
 };
 
 #endif // TEST_DEVICE_H
