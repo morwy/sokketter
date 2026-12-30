@@ -12,6 +12,7 @@ build.log
 *.deb
 results/
 code-reviews/
+refactoring-plans/
 
 # Testing temp files.
 Testing/
