@@ -12,6 +12,11 @@ if(SOKKETTER_ENABLE_TESTING)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
 
+    #
+    # No test links gmock alone (the CLI tests use gmock_main): do not compile it.
+    #
+    set_target_properties(gmock PROPERTIES EXCLUDE_FROM_ALL TRUE)
+
     if (EXISTS ${googletest_SOURCE_DIR})
         set(GTEST_SOURCES ${googletest_SOURCE_DIR}/googletest)
         set(GMOCK_SOURCES ${googletest_SOURCE_DIR}/googlemock)
