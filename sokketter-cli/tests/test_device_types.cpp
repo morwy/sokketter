@@ -682,9 +682,11 @@ TEST(cli_device_type_tests, serial_outside_device_type_selection_is_not_found)
      * @attention select a real USB device specifically: under an ethernet-only selection its
      * serial must be reported as not found. A real ethernet device would match the selection and
      * be powered for real, so it must not be used here.
+     * @attention search USB only: the test only uses a USB strip, and a network search would wait
+     * out its whole timeout (about 40 s) on a machine without network strips just to skip.
      */
     std::shared_ptr<sokketter::power_strip> real_usb_device;
-    for (const auto &device : visible_devices_like_cli(bus_filter(true, true)))
+    for (const auto &device : visible_devices_like_cli(bus_filter(true, false)))
     {
         if (device->info().bus == sokketter::device_bus::USB)
         {

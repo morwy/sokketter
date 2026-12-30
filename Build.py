@@ -1194,11 +1194,16 @@ class Build:
         self.logger.info("Build verification completed successfully.")
 
     def __test(self) -> None:
+        # Every discovered test runs in its own process with its own storage folder and port, so
+        # the tests can run in parallel; most take well under a second, while the few that wait
+        # out a real device search take tens of seconds and now overlap the rest.
         test_command = [
             "ctest",
             "--test-dir",
             "build",
             "--output-on-failure",
+            "-j",
+            str(os.cpu_count() or 1),
         ]
         self.__execute_command(test_command)
 
