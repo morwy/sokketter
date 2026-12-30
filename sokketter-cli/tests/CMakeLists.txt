@@ -16,7 +16,7 @@ endforeach()
 list(FILTER PROJECT_FOLDER_FILES EXCLUDE REGEX ".*main\\.cpp.*")
 list(FILTER TEST_FOLDER_FILES EXCLUDE REGEX ".*main\\.cpp.*")
 
-add_executable(${PROJECT_NAME} ${TEST_FOLDER_FILES} ${PROJECT_FOLDER_FILES} ${GTEST_FILES})
+add_executable(${PROJECT_NAME} ${TEST_FOLDER_FILES} ${PROJECT_FOLDER_FILES})
 
 #
 # The parent directory no longer leaks its include directories to this subdirectory, so the test
@@ -28,7 +28,12 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${CLI_INCLUDE_DIRS})
 #
 # Link with sokketter dependencies.
 #
-target_link_libraries(${PROJECT_NAME} PRIVATE  gtest gtest_main ${SOKKETTER_LIBRARIES})
+#
+# gmock_main brings GoogleTest, GoogleMock and their main(), already compiled once.
+#
+target_link_libraries(${PROJECT_NAME} PRIVATE gmock_main ${SOKKETTER_LIBRARIES})
+
+sokketter_precompile_headers(${PROJECT_NAME} <cli11/CLI11.hpp> <gmock/gmock.h> <gtest/gtest.h> <string> <vector>)
 foreach (SOKKETTER_DEPENDENCY IN LISTS SOKKETTER_DEPENDENCIES)
     add_dependencies(${PROJECT_NAME} ${SOKKETTER_DEPENDENCY})
 endforeach()

@@ -31,12 +31,6 @@ endforeach()
 list(FILTER PROJECT_FOLDER_FILES EXCLUDE REGEX "${CMAKE_CURRENT_SOURCE_DIR}/tests/.*")
 
 #
-# Kept for the tests, which compile the library sources themselves: the internal classes they test
-# are not exported from a shared library.
-#
-set(LIBSOKKETTER_SOURCE_FILES ${PROJECT_FOLDER_FILES})
-
-#
 # Add dependencies.
 # Create list of built dependencies and their include directories.
 #
@@ -79,7 +73,35 @@ else()
     endif()
 endif()
 
-add_library(${PROJECT_NAME} ${LIBRARY_TYPE} ${PROJECT_FOLDER_FILES})
+#
+# The library sources are compiled once, into an object library that both the library and its tests
+# are made of: the tests need the internal classes, which a shared library does not export.
+#
+set(LIBSOKKETTER_OBJECTS libsokketter-objects)
+add_library(${LIBSOKKETTER_OBJECTS} OBJECT ${PROJECT_FOLDER_FILES})
+
+if(IS_COMPILING_SHARED)
+    set_target_properties(${LIBSOKKETTER_OBJECTS} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+
+add_library(${PROJECT_NAME} ${LIBRARY_TYPE} $<TARGET_OBJECTS:${LIBSOKKETTER_OBJECTS}>)
+
+#
+# Kept for the tests, whose own sources use them too.
+#
+set(LIBSOKKETTER_PCH_HEADERS
+    <spdlog/spdlog.h>
+    <json/json.hpp>
+    <chrono>
+    <filesystem>
+    <functional>
+    <memory>
+    <mutex>
+    <optional>
+    <string>
+    <vector>
+)
+sokketter_precompile_headers(${LIBSOKKETTER_OBJECTS} ${LIBSOKKETTER_PCH_HEADERS})
 
 sokketter_set_output_directories(${PROJECT_NAME})
 
@@ -87,12 +109,12 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/include/libsokketter.h DESTINATION ${SOKKE
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/include/export_definitions.h DESTINATION ${SOKKETTER_INCLUDE_OUTPUT_PATH})
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-    target_compile_definitions(${PROJECT_NAME} PRIVATE WIN_EXPORT)
+    target_compile_definitions(${LIBSOKKETTER_OBJECTS} PRIVATE WIN_EXPORT)
 
     if("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
-        target_compile_options(${PROJECT_NAME} PRIVATE /MDd)
+        target_compile_options(${LIBSOKKETTER_OBJECTS} PRIVATE /MDd)
     else()
-        target_compile_options(${PROJECT_NAME} PRIVATE /MD)
+        target_compile_options(${LIBSOKKETTER_OBJECTS} PRIVATE /MD)
     endif()
 endif()
 
@@ -111,8 +133,10 @@ set(PROJECT_FOLDER_FILES "")
 
 add_subdirectory(${PROJECT_ROOT_PATH}/third-party/kommpot ${PROJECT_ROOT_PATH}/third-party/kommpot)
 
+target_link_libraries(${LIBSOKKETTER_OBJECTS} PRIVATE ${KOMMPOT_LIBRARIES})
 target_link_libraries(${PROJECT_NAME} PRIVATE ${KOMMPOT_LIBRARIES})
 foreach (KOMMPOT_DEPENDENCY IN LISTS KOMMPOT_DEPENDENCIES)
+    add_dependencies(${LIBSOKKETTER_OBJECTS} ${KOMMPOT_DEPENDENCY})
     add_dependencies(${PROJECT_NAME} ${KOMMPOT_DEPENDENCY})
 endforeach()
 

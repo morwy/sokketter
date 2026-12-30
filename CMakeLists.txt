@@ -33,6 +33,15 @@ option(SOKKETTER_ENABLE_TESTING "Enable testing" OFF)
 option(SOKKETTER_ENABLE_COVERAGE "Enable coverage reporting" OFF)
 
 #
+# Build speed.
+#
+# Precompiled headers: the heavy headers (spdlog, nlohmann/json, Qt, GoogleTest) are parsed once
+# per target instead of once per source file. Turn off to check that every source file includes
+# what it uses.
+#
+option(SOKKETTER_ENABLE_PCH "Use precompiled headers" ON)
+
+#
 # Third-party fetch.
 #
 include(ThirdPartyFetch.cmake)
@@ -81,6 +90,15 @@ function(sokketter_set_output_directories TARGET_NAME)
                 ARCHIVE_OUTPUT_DIRECTORY_${CONFIGURATION_TYPE} ${SOKKETTER_LIBRARY_OUTPUT_PATH}
             )
         endforeach()
+    endif()
+endfunction()
+
+#
+# Precompiles the given headers for a target, see SOKKETTER_ENABLE_PCH.
+#
+function(sokketter_precompile_headers TARGET_NAME)
+    if (SOKKETTER_ENABLE_PCH)
+        target_precompile_headers(${TARGET_NAME} PRIVATE ${ARGN})
     endif()
 endfunction()
 

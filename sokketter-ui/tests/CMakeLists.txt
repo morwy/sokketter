@@ -4,66 +4,15 @@ project(${PROJECT_NAME} LANGUAGES CXX)
 #
 # The tests cover the MCP server and the UI tools on top of it. The tools drive real widgets: a test
 # window is built from the application's own list row widgets, which bring their .ui forms and the
-# custom widgets those use; it runs on Qt's offscreen platform, without a display.
+# custom widgets those use; it runs on Qt's offscreen platform, without a display. The application
+# sources they need come compiled from the application's SOKKETTER_UI_OBJECTS.
 #
 file(GLOB_RECURSE TEST_FOLDER_FILES ${CMAKE_CURRENT_SOURCE_DIR}/*.h ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
-set(UI_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../sources)
-set(THIRD_PARTY ${PROJECT_ROOT_PATH}/third-party)
-set(TESTED_FILES
-    ${UI_SOURCES}/MCP/http_server.h
-    ${UI_SOURCES}/MCP/http_server.cpp
-    ${UI_SOURCES}/MCP/mcp_server.h
-    ${UI_SOURCES}/MCP/mcp_server.cpp
-    ${UI_SOURCES}/MCP/mcp_server_controller.h
-    ${UI_SOURCES}/MCP/mcp_server_controller.cpp
-    ${UI_SOURCES}/MCP/mcp_ui_tools.h
-    ${UI_SOURCES}/MCP/mcp_ui_tools.cpp
-    ${UI_SOURCES}/MCP/mcp_ui_actions.h
-    ${UI_SOURCES}/MCP/mcp_ui_actions.cpp
-    ${UI_SOURCES}/MCP/mcp_ui_common.h
-    ${UI_SOURCES}/MCP/mcp_ui_common.cpp
-    ${UI_SOURCES}/MCP/mcp_ui_describe.h
-    ${UI_SOURCES}/MCP/mcp_ui_describe.cpp
-    ${UI_SOURCES}/MCP/mcp_ui_observe.h
-    ${UI_SOURCES}/MCP/mcp_ui_observe.cpp
-    ${UI_SOURCES}/MCP/mcp_ui_targets.h
-    ${UI_SOURCES}/MCP/mcp_ui_targets.cpp
-    ${UI_SOURCES}/linux_theme_change_detection.h
-    ${UI_SOURCES}/linux_theme_change_detection.cpp
-    ${UI_SOURCES}/app_settings.h
-    ${UI_SOURCES}/app_settings.cpp
-    ${UI_SOURCES}/app_settings_storage.h
-    ${UI_SOURCES}/app_settings_storage.cpp
-    ${UI_SOURCES}/MCP/activity.h
-    ${UI_SOURCES}/MCP/activity_tracker.h
-    ${UI_SOURCES}/MCP/activity_tracker.cpp
-    ${UI_SOURCES}/Qt/ElidingLabel.h
-    ${UI_SOURCES}/Qt/ElidingLabel.cpp
-    ${UI_SOURCES}/Qt/EmptyPowerStripListItem.h
-    ${UI_SOURCES}/Qt/EmptyPowerStripListItem.cpp
-    ${UI_SOURCES}/Qt/EmptyPowerStripListItem.ui
-    ${UI_SOURCES}/Qt/Header2Label.h
-    ${UI_SOURCES}/Qt/Header2Label.cpp
-    ${UI_SOURCES}/Qt/HeaderLabel.h
-    ${UI_SOURCES}/Qt/HeaderLabel.cpp
-    ${UI_SOURCES}/Qt/PowerStripListItem.h
-    ${UI_SOURCES}/Qt/PowerStripListItem.cpp
-    ${UI_SOURCES}/Qt/PowerStripListItem.ui
-    ${UI_SOURCES}/Qt/SocketListItem.h
-    ${UI_SOURCES}/Qt/SocketListItem.cpp
-    ${UI_SOURCES}/Qt/SocketListItem.ui
-    ${UI_SOURCES}/Qt/SubheaderLabel.h
-    ${UI_SOURCES}/Qt/SubheaderLabel.cpp
-    ${UI_SOURCES}/Qt/SubLabel.h
-    ${UI_SOURCES}/Qt/SubLabel.cpp
-    ${THIRD_PARTY}/ClickableLabel/ClickableLabel.h
-    ${THIRD_PARTY}/ClickableLabel/ClickableLabel.cpp
-    ${THIRD_PARTY}/QLedLabel/QLedLabel.h
-    ${THIRD_PARTY}/QLedLabel/QLedLabel.cpp
-)
 
-add_executable(${PROJECT_NAME} ${TEST_FOLDER_FILES} ${TESTED_FILES})
+add_executable(${PROJECT_NAME} ${TEST_FOLDER_FILES})
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+
+sokketter_precompile_headers(${PROJECT_NAME} ${SOKKETTER_UI_PCH_HEADERS} <gtest/gtest.h>)
 
 #
 # Kept in the build tree rather than the shared bin/ folder: on Windows the Qt libraries are
@@ -81,7 +30,7 @@ endif()
 #
 # Link with sokketter dependencies.
 #
-target_link_libraries(${PROJECT_NAME} PRIVATE gtest Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network ${SOKKETTER_UI_PLATFORM_QT_LIBRARIES} Threads::Threads ${SOKKETTER_LIBRARIES})
+target_link_libraries(${PROJECT_NAME} PRIVATE ${SOKKETTER_UI_OBJECTS} gtest Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network ${SOKKETTER_UI_PLATFORM_QT_LIBRARIES} Threads::Threads ${SOKKETTER_LIBRARIES})
 foreach (SOKKETTER_DEPENDENCY IN LISTS SOKKETTER_DEPENDENCIES)
     add_dependencies(${PROJECT_NAME} ${SOKKETTER_DEPENDENCY})
 endforeach()
