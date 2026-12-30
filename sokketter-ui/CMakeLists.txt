@@ -213,6 +213,15 @@ sokketter_precompile_headers(${SOKKETTER_UI_OBJECTS} ${SOKKETTER_UI_PCH_HEADERS}
 #
 set_source_files_properties(${THIRD_PARTY}/QLedLabel/QLedLabel.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
+#
+# macOS: the Objective-C++ sources cannot use the precompiled header, which is built as C++ only.
+#
+set(SOKKETTER_UI_OBJCXX_FILES ${PROJECT_FOLDER_FILES})
+list(FILTER SOKKETTER_UI_OBJCXX_FILES INCLUDE REGEX "\\.mm$")
+if(SOKKETTER_UI_OBJCXX_FILES)
+    set_source_files_properties(${SOKKETTER_UI_OBJCXX_FILES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+endif()
+
 if(PLATFORM_OS_MACOS)
     #
     # MacOS: state that application has an icon.
