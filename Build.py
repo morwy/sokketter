@@ -753,7 +753,7 @@ class Build:
                 max_attempts=4,
                 capture_output=True,
                 text=True,
-                stop_if_missing=mount_point,
+                stop_when=lambda: not mount_point.exists(),
             )
         except subprocess.CalledProcessError:
             if not mount_point.exists():
@@ -766,31 +766,130 @@ class Build:
                 text=True,
             )
 
+    def __is_image_attached(self, image: pathlib.Path) -> bool:
+        """
+        Tell whether hdiutil still lists the disk image as attached. Unmounting the
+        volume is not enough: the image can stay attached as a device after its
+        mount point is gone, and hdiutil convert then fails with "Resource
+        temporarily unavailable".
+        """
+        result = subprocess.run(
+            ["hdiutil", "info", "-plist"],
+            check=False,
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            # Can't tell; assume it is attached so that callers keep detaching.
+            return True
+
+        try:
+            info = plistlib.loads(result.stdout)
+        except Exception:
+            return True
+
+        target = image.resolve()
+        for entry in info.get("images", []):
+            image_path = entry.get("image-path")
+            if image_path and pathlib.Path(image_path).resolve() == target:
+                return True
+
+        return False
+
+    def __detach_image(self, device: str, image: pathlib.Path) -> None:
+        """
+        Detach the disk image attached as the given whole-disk device, forcing the
+        detach if it stays busy, and wait until hdiutil no longer lists the image.
+        Detaching the device rather than the mount point also releases the image
+        when the volume was already unmounted.
+        """
+        if not self.__is_image_attached(image):
+            return
+
+        try:
+            self.__run_hdiutil_with_retry(
+                ["hdiutil", "detach", device],
+                max_attempts=4,
+                capture_output=True,
+                text=True,
+                stop_when=lambda: not self.__is_image_attached(image),
+            )
+        except subprocess.CalledProcessError:
+            if self.__is_image_attached(image):
+                self.__run_hdiutil_with_retry(
+                    ["hdiutil", "detach", "-force", device],
+                    max_attempts=3,
+                    capture_output=True,
+                    text=True,
+                    stop_when=lambda: not self.__is_image_attached(image),
+                )
+
+        deadline = time.monotonic() + 30
+        while self.__is_image_attached(image):
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"Disk image is still attached: {image}")
+            time.sleep(1)
+
+    def __stop_xprotect(self) -> None:
+        """
+        On GitHub Actions macOS runners, stop XProtect before working with disk
+        images: it scans freshly written images and keeps them locked, which makes
+        hdiutil fail with "Resource busy" or "Resource temporarily unavailable"
+        (see actions/runner-images#7522). It is never touched on a developer's
+        machine.
+        """
+        if os.environ.get("GITHUB_ACTIONS") != "true":
+            return
+
+        subprocess.run(
+            ["sudo", "-n", "pkill", "-9", "XProtect"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            result = subprocess.run(
+                ["pgrep", "XProtect"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if result.returncode != 0:
+                return
+            time.sleep(3)
+
+        self.logger.warning("XProtect is still running; hdiutil may fail.")
+
     def __run_hdiutil_with_retry(
         self,
         command: list[str],
         max_attempts: int = 5,
-        stop_if_missing: pathlib.Path | None = None,
+        stop_when=None,
         **kwargs,
     ) -> subprocess.CompletedProcess:
         """
         Run an hdiutil command, retrying on transient "Resource busy" failures
         (disk arbitration can briefly hold a lock on shared CI runners).
+        If stop_when is given and returns True after a failed attempt, the
+        command's goal was reached anyway and its result is returned as is.
         """
         for attempt in range(1, max_attempts + 1):
             result = subprocess.run(command, check=False, **kwargs)
             if result.returncode == 0:
                 return result
 
-            if stop_if_missing is not None and not stop_if_missing.exists():
+            if stop_when is not None and stop_when():
                 return result
 
             stderr = getattr(result, "stderr", None) or ""
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode(errors="replace")
             self.logger.warning(
                 "hdiutil command failed (attempt %d/%d): %s",
                 attempt,
                 max_attempts,
-                stderr.strip() if isinstance(stderr, str) else stderr,
+                stderr.strip(),
             )
 
             if attempt == max_attempts:
@@ -800,6 +899,25 @@ class Build:
 
         raise RuntimeError("Unreachable")
 
+    def __convert_dmg(self, source: pathlib.Path, output: pathlib.Path, max_attempts: int):
+        self.__run_hdiutil_with_retry(
+            [
+                "hdiutil",
+                "convert",
+                str(source),
+                "-format",
+                "UDZO",
+                "-imagekey",
+                "zlib-level=9",
+                "-ov",
+                "-o",
+                str(output),
+            ],
+            max_attempts=max_attempts,
+            capture_output=True,
+            text=True,
+        )
+
     def __create_dmg(self, app_path: str, cli_path: str, output_path: str):
         app = pathlib.Path(app_path).resolve()
         output = pathlib.Path(output_path).resolve()
@@ -808,6 +926,8 @@ class Build:
         stale_mount_point = pathlib.Path("/Volumes/sokketter")
         if stale_mount_point.exists():
             self.__detach_volume(stale_mount_point)
+
+        self.__stop_xprotect()
 
         with tempfile.TemporaryDirectory() as tmp:
             staging = pathlib.Path(tmp) / "sokketter"
@@ -862,20 +982,27 @@ class Build:
                     "-readwrite",
                     "-noverify",
                     "-noautoopen",
+                    "-plist",
                     str(rw_dmg),
                 ],
                 capture_output=True,
-                text=True,
             )
 
-            # Find mounted volume
+            # Find the mounted volume and the whole-disk device it lives on: the
+            # device is what gets detached, so the image is released even if the
+            # volume was unmounted already.
+            attach_info = plistlib.loads(result.stdout[result.stdout.find(b"<?xml") :])
+            entities = attach_info.get("system-entities", [])
             mount_point = None
-            for line in result.stdout.splitlines():
-                if "/Volumes/sokketter" in line:
-                    mount_point = pathlib.Path(line.split("\t")[-1])
+            for entity in entities:
+                if "mount-point" in entity:
+                    mount_point = pathlib.Path(entity["mount-point"])
                     break
 
-            if not mount_point:
+            devices = [entity["dev-entry"] for entity in entities if "dev-entry" in entity]
+            device = min(devices, key=len) if devices else None
+
+            if not mount_point or not device:
                 raise RuntimeError("Could not find mounted DMG")
 
             # Belt-and-braces: also disable indexing directly on the mounted volume.
@@ -887,39 +1014,33 @@ class Build:
                 # Give Finder a moment to fully release the volume before detaching.
                 time.sleep(2)
 
-                # Unmount
-                self.__detach_volume(mount_point)
+                # Unmount and detach the image itself, not only its volume.
+                self.__detach_image(device, rw_dmg)
 
-                # Compress to final DMG
-                self.__run_hdiutil_with_retry(
-                    [
-                        "hdiutil",
-                        "convert",
-                        str(rw_dmg),
-                        "-format",
-                        "UDZO",
-                        "-imagekey",
-                        "zlib-level=9",
-                        "-ov",
-                        "-o",
-                        str(output),
-                    ],
-                    max_attempts=10,
-                    capture_output=True,
-                    text=True,
-                )
+                # XProtect may have started scanning the image again meanwhile.
+                self.__stop_xprotect()
+
+                # Compress to final DMG. If the image stays locked, convert a fresh
+                # copy of it instead: whatever holds the lock holds it on the
+                # original file only.
+                try:
+                    self.__convert_dmg(rw_dmg, output, max_attempts=5)
+                except subprocess.CalledProcessError:
+                    self.logger.warning("Converting a fresh copy of the read/write DMG.")
+                    rw_dmg_copy = pathlib.Path(tmp) / "sokketter-rw-copy.dmg"
+                    shutil.copyfile(rw_dmg, rw_dmg_copy)
+                    self.__stop_xprotect()
+                    self.__convert_dmg(rw_dmg_copy, output, max_attempts=5)
 
             finally:
                 # Best effort cleanup if something failed; never raise from here.
-                try:
-                    self.__run_hdiutil_with_retry(
-                        ["hdiutil", "detach", "-force", str(mount_point)],
-                        max_attempts=1,
+                if self.__is_image_attached(rw_dmg):
+                    subprocess.run(
+                        ["hdiutil", "detach", "-force", device],
+                        check=False,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
-                except subprocess.CalledProcessError:
-                    pass
 
     def __clean(self) -> None:
         """
