@@ -2,6 +2,7 @@
 
 #include <pybind11/stl.h>
 
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -160,7 +161,7 @@ auto sokketter_python::start_device_search_with_token(
         });
 }
 
-auto sokketter_python::close_search_dispatch() -> void
+auto sokketter_python::close_search_dispatch(double timeout_seconds) -> bool
 {
     std::unique_lock<std::mutex> lock(g_mutex);
     g_is_open = false;
@@ -170,5 +171,6 @@ auto sokketter_python::close_search_dispatch() -> void
      * leave while this thread waits.
      */
     const std::size_t own_callbacks = t_callbacks_inside;
-    g_idle.wait(lock, [own_callbacks]() { return g_callbacks_inside == own_callbacks; });
+    return g_idle.wait_for(lock, std::chrono::duration<double>(timeout_seconds),
+        [own_callbacks]() { return g_callbacks_inside == own_callbacks; });
 }

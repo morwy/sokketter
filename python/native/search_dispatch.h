@@ -45,9 +45,12 @@ namespace sokketter_python {
 
     /**
      * @brief closes the dispatch for good: later callbacks are dropped, and the call returns once
-     * no callback is in the dispatcher any more. Called without the GIL.
+     * no callback is in the dispatcher any more, or when the timeout ran out. Called without the
+     * GIL.
+     * @param timeout_seconds how long to wait for callbacks in the dispatcher.
+     * @return false if callbacks were still in the dispatcher when the timeout ran out.
      */
-    auto close_search_dispatch() -> void;
+    auto close_search_dispatch(double timeout_seconds) -> bool;
 } // namespace sokketter_python
 
 #endif // SOKKETTER_PYTHON_SEARCH_DISPATCH_H

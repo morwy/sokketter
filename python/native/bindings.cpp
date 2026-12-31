@@ -310,7 +310,8 @@ namespace {
         def_blocking(module, "start_device_search_with_token",
             &sokketter_python::start_device_search_with_token, py::arg("filter"),
             py::arg("token"));
-        def_blocking(module, "close_search_dispatch", &sokketter_python::close_search_dispatch);
+        def_blocking(module, "close_search_dispatch", &sokketter_python::close_search_dispatch,
+            py::arg("timeout_seconds"));
     }
 
     /**

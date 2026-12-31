@@ -66,11 +66,15 @@ def initialize() -> None:
     """Starts the library: storage, logging, device search, stored power strips.
 
     Raises:
+        RuntimeError: a session is already open; starting the library again would retire every
+            power strip of that session.
         SokketterError: the storage folders or the device search could not be set up.
     """
     global _session_open
 
     with _state_lock:
+        if _session_open:
+            raise RuntimeError("a sokketter session is already open")
         if not _call(_sokketter.initialize):
             raise SokketterError("the sokketter library could not be initialized")
         _session_open = True
@@ -115,9 +119,6 @@ def session() -> Iterator[None]:
         RuntimeError: a session is already open.
         SokketterError: the library could not be initialized.
     """
-    if is_session_open():
-        raise RuntimeError("a sokketter session is already open")
-
     initialize()
     try:
         yield

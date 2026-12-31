@@ -160,3 +160,32 @@ def test_a_nested_fake_search_neither_deadlocks_nor_loses_callbacks() -> None:
 
     _assert_clean(process)
     assert process.stdout.split() == ["True", "True"]
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="elsewhere the library's static destructor still waits for the stuck search thread",
+)
+def test_exit_with_a_callback_that_never_returns_warns_and_ends() -> None:
+    started = time.monotonic()
+    process = _run(
+        """
+        import logging
+        logging.basicConfig(level=logging.WARNING)
+        never = threading.Event()
+        entered = threading.Event()
+        def on_status(status):
+            entered.set()
+            never.wait()
+        sokketter.initialize()
+        sokketter.start_device_search(USB_ONLY, None, on_status)
+        entered.wait(10)
+        print("leaving", flush=True)
+        """,
+        real_mode=True,
+    )
+    elapsed = time.monotonic() - started
+
+    assert "leaving" in process.stdout
+    assert "search callbacks still run at exit" in process.stderr, process.stderr
+    assert elapsed < 2 * 5 + 5, f"took {elapsed:.1f} s"

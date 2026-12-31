@@ -5,6 +5,8 @@ start_device_search() returns, as the C++ API does.
 """
 
 import logging
+import threading
+import time
 from typing import List
 
 import pytest
@@ -87,6 +89,38 @@ def test_a_search_started_from_a_callback_keeps_both_searches() -> None:
     assert inner[-1] == EnumerationStatus.COMPLETED
     assert outer[-1] == EnumerationStatus.COMPLETED
     assert len(outer) == len(inner)
+
+
+def test_searches_from_two_threads_both_complete(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The second thread takes its search number first but reaches the library last; its search is
+    # the one that runs later, so the first search's status must not drop it.
+    from sokketter import _session
+
+    original_call = _session._call
+    second_has_its_number = threading.Event()
+
+    def slow_call(function, *args):  # type: ignore[no-untyped-def]
+        if threading.current_thread().name == "second":
+            second_has_its_number.set()
+            time.sleep(0.2)
+        return original_call(function, *args)
+
+    monkeypatch.setattr(_session, "_call", slow_call)
+    first: List[EnumerationStatus] = []
+    second: List[EnumerationStatus] = []
+    thread = threading.Thread(
+        name="second",
+        target=sokketter.start_device_search,
+        args=(sokketter.DeviceFilter(), None, second.append),
+    )
+
+    thread.start()
+    assert second_has_its_number.wait(5)
+    sokketter.start_device_search(sokketter.DeviceFilter(), None, first.append)
+    thread.join(10)
+
+    assert first[-1:] == [EnumerationStatus.COMPLETED]
+    assert second[-1:] == [EnumerationStatus.COMPLETED]
 
 
 def test_deinitialize_in_a_callback_is_refused(open_session) -> None:

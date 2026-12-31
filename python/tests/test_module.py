@@ -87,6 +87,17 @@ def test_initialize_and_deinitialize() -> None:
     assert sokketter.deinitialize() is False
 
 
+def test_a_second_initialize_is_refused() -> None:
+    # Starting the library again would retire every stored strip of the open session (fake strips
+    # are not stored, so this test can only check the refusal).
+    sokketter.initialize()
+    try:
+        with pytest.raises(RuntimeError, match="already open"):
+            sokketter.initialize()
+    finally:
+        assert sokketter.deinitialize() is True
+
+
 @pytest.mark.parametrize(
     "enum_type, to_string",
     [

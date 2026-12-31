@@ -24,7 +24,8 @@ with sokketter.session():
 ```
 
 - `sokketter.session()` starts the library and stops it again; `initialize()` and
-  `deinitialize()` do the same by hand. Use the library inside a session.
+  `deinitialize()` do the same by hand. Use the library inside a session. Only one session is
+  open at a time: starting a second one raises `RuntimeError`.
 - An operation that does not succeed raises `sokketter.OperationError`; its `result` is a
   `sokketter.OperationResult`. A change that took effect but could not be saved raises
   `sokketter.NotSavedError`.
@@ -85,6 +86,9 @@ are in an unusual place.
 
 ## Leaving the interpreter
 
-At exit, the package waits up to 5 seconds for library calls that are still running, then stops
-the library. Stop using the library from daemon threads before the interpreter exits: a call that
-still runs then can hang or abort the exit.
+At exit, the package waits up to 5 seconds for library calls and search callbacks that are still
+running, then stops the library, which waits for a device search that is running (a network
+search can take tens of seconds). If calls or callbacks are still running after 5 seconds, it logs
+a warning and does not stop the library. Stop using the library from daemon threads before the
+interpreter exits, and do not let a search callback wait for something that only the main
+program would do: a call or callback that still runs then can hang or abort the exit.

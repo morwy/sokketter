@@ -186,7 +186,8 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
         contents: write
-    needs: [increment-version, build-binaries]
+    # Also after the wheels: a release whose wheels fail never gets a tag or a release entry.
+    needs: [increment-version, build-binaries, python-wheels]
 
     steps:
     - name: Downloading all built binaries
@@ -238,3 +239,6 @@ jobs:
       uses: pypa/gh-action-pypi-publish@release/v1
       with:
         packages-dir: dist
+        # A re-run after a partial upload uploads only the missing wheels: PyPI never accepts a
+        # file twice.
+        skip-existing: true
