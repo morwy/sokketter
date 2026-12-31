@@ -146,6 +146,13 @@ jobs:
       with:
         python-version: '3.15'
 
+    - name: Checkout the check script
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.ref }}
+        sparse-checkout: .github/scripts
+        path: source
+
     - name: HTTPS update check from the installed wheel
       shell: bash
       run: |
@@ -153,17 +160,4 @@ jobs:
         venv/bin/python -m pip install --no-index --find-links dist sokketter
         export LIBSOKKETTER_TEST_STORAGE_PATH="$RUNNER_TEMP/sokketter-storage"
         mkdir -p "$LIBSOKKETTER_TEST_STORAGE_PATH"
-        venv/bin/python - <<'EOF'
-        import time
-
-        import sokketter
-
-        with sokketter.session():
-            sokketter.check_for_update_async()
-            deadline = time.monotonic() + 30
-            while not sokketter.last_update_check_status().checked_at:
-                if time.monotonic() > deadline:
-                    raise SystemExit("no update check finished within 30 s")
-                time.sleep(0.5)
-            print(sokketter.last_update_check_status())
-        EOF
+        venv/bin/python source/.github/scripts/check_wheel_https.py
