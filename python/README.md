@@ -1,0 +1,86 @@
+# sokketter for Python
+
+Python bindings of [libsokketter](https://github.com/morwy/sokketter): find Energenie and Gembird
+power strips on USB and the network, and switch their sockets.
+
+```
+pip install sokketter
+```
+
+Wheels exist for CPython 3.8 to 3.15 on Windows (x86_64; ARM64 from 3.11), macOS 15 and later
+(Intel and Apple silicon) and Linux with glibc 2.28 or later (x86_64, aarch64). Nothing else is
+needed: no Qt and no compiler.
+
+## Example
+
+```python
+import sokketter
+
+with sokketter.session():
+    for strip in sokketter.devices():
+        print(strip.info.settings.name, strip.info.id)
+        strip.power(0, True)          # sockets are counted from 0
+        print(strip.power_state(0))   # True
+```
+
+- `sokketter.session()` starts the library and stops it again; `initialize()` and
+  `deinitialize()` do the same by hand. Use the library inside a session.
+- An operation that does not succeed raises `sokketter.OperationError`; its `result` is a
+  `sokketter.OperationResult`. A change that took effect but could not be saved raises
+  `sokketter.NotSavedError`.
+- `strip.info` is a snapshot: identity, connection, authentication and settings. Change the
+  settings with `strip.apply()`:
+
+  ```python
+  settings = strip.info.settings
+  settings.sockets[0].name = "Lamp"
+  strip.apply(settings)
+  ```
+
+- Network strips that need a password: `strip.log_in("password")`. The password is stored by the
+  library, and never logged.
+
+## Searching in the background
+
+```python
+def on_devices(strips):
+    print([strip.info.settings.name for strip in strips])
+
+def on_status(status):
+    print(status)                      # e.g. "Looking for the new USB devices"
+
+with sokketter.session():
+    sokketter.start_device_search(sokketter.DeviceFilter(), on_devices, on_status)
+    ...
+```
+
+The callbacks run on the library's search thread. An exception they raise is logged to the
+`sokketter` logger. Do not call `deinitialize()` or leave `session()` from inside a callback: that
+raises `RuntimeError`, as it would wait for the search that runs the callback.
+
+## Logging
+
+```python
+import logging
+
+logging.basicConfig(level=logging.DEBUG)
+sokketter.set_settings(sokketter.Settings(
+    logging_level=sokketter.LoggingLevel.DEBUG,
+    logging_callback=sokketter.forward_to_logging(),
+))
+```
+
+Library messages reach the callback on a thread named `sokketter-log`. If more than 10 000
+messages wait at once, newer ones are dropped, and a message says how many.
+
+## Linux
+
+USB access needs the udev rules from
+[udev-rules/](https://github.com/morwy/sokketter/tree/main/udev-rules). HTTPS (the update check)
+uses the system's CA certificates; set `SSL_CERT_FILE` if they are in an unusual place.
+
+## Leaving the interpreter
+
+At exit, the package waits up to 5 seconds for library calls that are still running, then stops
+the library. Stop using the library from daemon threads before the interpreter exits: a call that
+still runs then can hang or abort the exit.

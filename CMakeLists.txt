@@ -33,6 +33,32 @@ option(SOKKETTER_ENABLE_TESTING "Enable testing" OFF)
 option(SOKKETTER_ENABLE_COVERAGE "Enable coverage reporting" OFF)
 
 #
+# Components. The library is always built; the applications can be left out, e.g. to build the
+# Python package without Qt.
+#
+option(SOKKETTER_BUILD_CLI "Build the command-line application" ON)
+option(SOKKETTER_BUILD_UI "Build the Qt application" ON)
+option(SOKKETTER_BUILD_PYTHON "Build the native module of the sokketter Python package" OFF)
+
+#
+# The Python interpreter the module is built for is found before ThirdPartyFetch.cmake, which picks
+# the pybind11 version by it. Python_EXECUTABLE selects a specific interpreter.
+#
+if(SOKKETTER_BUILD_PYTHON)
+    find_package(Python 3.8 REQUIRED COMPONENTS Interpreter Development.Module)
+    message("Building the Python module for Python ${Python_VERSION} (${Python_EXECUTABLE}).")
+endif()
+
+#
+# Windows wheels: a Python process may already have loaded an older msvcp140.dll (before 14.40)
+# from another package. Code built with Visual Studio 2022 17.10 or later then crashes in
+# std::mutex::lock, unless its mutexes are built without the constexpr constructor.
+#
+if(DEFINED SKBUILD AND MSVC)
+    add_compile_definitions(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
+endif()
+
+#
 # Build speed.
 #
 # Precompiled headers: the heavy headers (spdlog, nlohmann/json, Qt, GoogleTest) are parsed once
@@ -50,9 +76,21 @@ include(ThirdPartyFetch.cmake)
 # Set output folder for binaries.
 #
 set(PROJECT_ROOT_PATH ${CMAKE_CURRENT_LIST_DIR})
-set(SOKKETTER_INCLUDE_OUTPUT_PATH ${PROJECT_ROOT_PATH}/bin/${PLATFORM_OS}_${PLATFORM_TYPE}/${CMAKE_BUILD_TYPE}/include)
-set(SOKKETTER_LIBRARY_OUTPUT_PATH ${PROJECT_ROOT_PATH}/bin/${PLATFORM_OS}_${PLATFORM_TYPE}/${CMAKE_BUILD_TYPE}/libs)
-set(SOKKETTER_BINARY_OUTPUT_PATH ${PROJECT_ROOT_PATH}/bin/${PLATFORM_OS}_${PLATFORM_TYPE}/${CMAKE_BUILD_TYPE}/bin)
+
+#
+# Builds driven by scikit-build-core (pip wheels, see pyproject.toml) keep every output in their own
+# build directory, so that they never touch the bin/ folder and the kommpot build files of
+# Build.py's builds in the source tree.
+#
+if(DEFINED SKBUILD)
+    set(SOKKETTER_OUTPUT_ROOT_PATH ${CMAKE_BINARY_DIR})
+else()
+    set(SOKKETTER_OUTPUT_ROOT_PATH ${PROJECT_ROOT_PATH})
+endif()
+
+set(SOKKETTER_INCLUDE_OUTPUT_PATH ${SOKKETTER_OUTPUT_ROOT_PATH}/bin/${PLATFORM_OS}_${PLATFORM_TYPE}/${CMAKE_BUILD_TYPE}/include)
+set(SOKKETTER_LIBRARY_OUTPUT_PATH ${SOKKETTER_OUTPUT_ROOT_PATH}/bin/${PLATFORM_OS}_${PLATFORM_TYPE}/${CMAKE_BUILD_TYPE}/libs)
+set(SOKKETTER_BINARY_OUTPUT_PATH ${SOKKETTER_OUTPUT_ROOT_PATH}/bin/${PLATFORM_OS}_${PLATFORM_TYPE}/${CMAKE_BUILD_TYPE}/bin)
 
 get_property(IS_MULTI_CONFIGURATION_GENERATOR GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if (IS_MULTI_CONFIGURATION_GENERATOR)
@@ -137,5 +175,16 @@ include_directories(${PROJECT_ROOT_PATH}/third-party/)
 #
 add_subdirectory(libsokketter)
 # add_subdirectory(libsokketter-test-app)
-add_subdirectory(sokketter-cli)
-add_subdirectory(sokketter-ui)
+
+if(SOKKETTER_BUILD_CLI)
+    add_subdirectory(sokketter-cli)
+endif()
+
+if(SOKKETTER_BUILD_UI)
+    add_subdirectory(sokketter-ui)
+endif()
+
+if(SOKKETTER_BUILD_PYTHON)
+    set(SOKKETTER_PYTHON_OUTPUT_PATH ${SOKKETTER_OUTPUT_ROOT_PATH}/bin/${PLATFORM_OS}_${PLATFORM_TYPE}/${CMAKE_BUILD_TYPE}/python)
+    add_subdirectory(python/native)
+endif()

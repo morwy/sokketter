@@ -1,0 +1,94 @@
+#
+# The sokketter Python package: the libsokketter bindings (python/native) and the Python layer
+# (python/sokketter), built as one wheel per platform and Python version.
+#
+# Development builds and tests go through Build.py (TEST stage). This file is only for wheels:
+# pip / scikit-build-core call CMake directly, which AGENTS.md otherwise forbids.
+#
+[build-system]
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "sokketter"
+dynamic = ["version"]
+description = "Control Energenie and Gembird power strips over USB and the network."
+readme = "python/README.md"
+requires-python = ">=3.8"
+license = { file = "LICENSE" }
+authors = [{ name = "Paul Ergård" }]
+classifiers = [
+    "License :: OSI Approved :: BSD License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Home Automation",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/morwy/sokketter"
+Issues = "https://github.com/morwy/sokketter/issues"
+
+[tool.scikit-build]
+minimum-version = "0.10"
+cmake.version = ">=3.19"
+cmake.build-type = "Release"
+# Inside build/, which git ignores and Build.py CLEAN removes; apart from Build.py's own files.
+build-dir = "build/wheels/{wheel_tag}"
+wheel.packages = ["python/sokketter"]
+wheel.exclude = ["**/__pycache__"]
+# Only the module: curl and libusb have install rules of their own, which would put their headers
+# and static libraries into site-packages. No sdist is published (the CI builds wheels only).
+install.components = ["python"]
+
+[tool.scikit-build.cmake.define]
+SOKKETTER_BUILD_PYTHON = "ON"
+SOKKETTER_BUILD_CLI = "OFF"
+SOKKETTER_BUILD_UI = "OFF"
+SOKKETTER_ENABLE_TESTING = "OFF"
+IS_COMPILING_STATIC = "ON"
+IS_COMPILING_SHARED = "OFF"
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "ProjectVersion.cmake"
+regex = '(?s)SOKKETTER_VERSION_MAJOR\s+(?P<major>\d+)\).*?SOKKETTER_VERSION_MINOR\s+(?P<minor>\d+)\).*?SOKKETTER_VERSION_MICRO\s+(?P<micro>\d+)\).*?SOKKETTER_VERSION_NANO\s+(?P<nano>\d+)\)'
+result = "{major}.{minor}.{micro}.{nano}"
+
+#
+# Linux: curl is built against the manylinux image's OpenSSL, whose CA paths are not the ones of
+# the system the wheel is installed on. Without fixed paths, curl falls back to OpenSSL's default
+# store, which honours SSL_CERT_FILE / SSL_CERT_DIR.
+#
+[[tool.scikit-build.overrides]]
+if.platform-system = "linux"
+cmake.define.CURL_CA_BUNDLE = "none"
+cmake.define.CURL_CA_PATH = "none"
+cmake.define.CURL_CA_FALLBACK = "ON"
+
+[tool.cibuildwheel]
+build-frontend = "build"
+skip = "*t-* *-musllinux_* pp* gp*"
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+test-requires = ["pytest"]
+test-command = "pytest {project}/python/tests -p no:cacheprovider"
+# One build folder for all Python versions of a job: curl, libusb and kommpot are built once.
+config-settings = { "build-dir" = "build/wheels/cibw" }
+
+[tool.cibuildwheel.linux]
+before-all = "dnf install -y systemd-devel openssl-devel && git config --global --add safe.directory '*'"
+repair-wheel-command = "auditwheel repair --exclude libudev.so.1 -w {dest_dir} {wheel}"
+
+[tool.cibuildwheel.macos]
+environment = { MACOSX_DEPLOYMENT_TARGET = "15.0" }
+
+[tool.cibuildwheel.windows]
+before-build = "pip install delvewheel"
+# delvewheel vendors msvcp140.dll under a mangled name, so that an older copy that another
+# package already loaded is never used (constexpr mutex constructor crash).
+repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel}"

@@ -42,6 +42,14 @@ jobs:
       shell: pwsh
       run: choco install innosetup --yes --no-progress
 
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+
+    - name: Install pytest
+      run: python -m pip install pytest
+
     - name: Install Qt6 dependencies
       uses: jurplel/install-qt-action@v4
       with:
@@ -49,8 +57,14 @@ jobs:
         tools: 'tools_ninja tools_cmake'
 
     - name: Run Python build script
-      run: python -m Build
+      env:
+        SOKKETTER_REQUIRE_PYTHON_TESTS: '1'
+      # TEST is named: ALL does not turn on the tests (GoogleTest and pytest).
+      run: python -m Build --stages CLEAN CONFIGURE BUILD VERIFY TEST PACKAGE
 
     - name: Run tests
       run: |
         ctest --output-on-failure --test-dir ${{ steps.strings.outputs.build-output-dir }}
+
+  python-wheels:
+    uses: ./.github/workflows/python-wheels.yml

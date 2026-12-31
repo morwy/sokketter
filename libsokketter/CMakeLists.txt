@@ -80,7 +80,11 @@ endif()
 set(LIBSOKKETTER_OBJECTS libsokketter-objects)
 add_library(${LIBSOKKETTER_OBJECTS} OBJECT ${PROJECT_FOLDER_FILES})
 
-if(IS_COMPILING_SHARED)
+#
+# A Python extension module is a shared library, so the objects linked into it must be
+# position-independent too; the static library built alongside then is as well.
+#
+if(IS_COMPILING_SHARED OR SOKKETTER_BUILD_PYTHON)
     set_target_properties(${LIBSOKKETTER_OBJECTS} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
 
@@ -131,7 +135,17 @@ set(KOMMPOT_BINARY_OUTPUT_PATH ${SOKKETTER_LIBRARY_OUTPUT_PATH})
 #
 set(PROJECT_FOLDER_FILES "")
 
-add_subdirectory(${PROJECT_ROOT_PATH}/third-party/kommpot ${PROJECT_ROOT_PATH}/third-party/kommpot)
+#
+# kommpot's CMake build files go into its source folder, as they always did, except in builds driven
+# by scikit-build-core, which keep everything in their own build directory.
+#
+if(DEFINED SKBUILD)
+    set(KOMMPOT_CMAKE_BINARY_PATH ${CMAKE_BINARY_DIR}/third-party/kommpot)
+else()
+    set(KOMMPOT_CMAKE_BINARY_PATH ${PROJECT_ROOT_PATH}/third-party/kommpot)
+endif()
+
+add_subdirectory(${PROJECT_ROOT_PATH}/third-party/kommpot ${KOMMPOT_CMAKE_BINARY_PATH})
 
 target_link_libraries(${LIBSOKKETTER_OBJECTS} PRIVATE ${KOMMPOT_LIBRARIES})
 target_link_libraries(${PROJECT_NAME} PRIVATE ${KOMMPOT_LIBRARIES})
