@@ -77,7 +77,11 @@ messages wait at once, newer ones are dropped, and a message says how many.
 
 USB access needs the udev rules from
 [udev-rules/](https://github.com/morwy/sokketter/tree/main/udev-rules). HTTPS (the update check)
-uses the system's CA certificates; set `SSL_CERT_FILE` if they are in an unusual place.
+uses the system's CA certificates. The wheels bring their own OpenSSL, so on import the package
+sets `SSL_CERT_FILE` to the system's certificate bundle (for example
+`/etc/ssl/certs/ca-certificates.crt`), unless `SSL_CERT_FILE` or `SSL_CERT_DIR` is already set.
+The variable applies to the whole Python process; set one of them yourself if your certificates
+are in an unusual place.
 
 ## Leaving the interpreter
 

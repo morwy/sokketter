@@ -11,7 +11,12 @@ Example:
 import pathlib
 from typing import List, Optional
 
-from . import _sokketter
+from ._certificates import use_system_certificates
+
+# Before anything can reach the library: its first HTTPS request must already find them.
+use_system_certificates()
+
+from . import _sokketter  # noqa: E402
 from ._errors import NotSavedError, OperationError, SokketterError, _check
 from ._session import _call, deinitialize, initialize, session
 from ._sokketter import (
