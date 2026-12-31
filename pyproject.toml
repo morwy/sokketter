@@ -66,13 +66,17 @@ result = "{major}.{minor}.{micro}.{nano}"
 #
 [[tool.scikit-build.overrides]]
 if.platform-system = "linux"
+# Without this, the override's cmake.define replaces the whole table above.
+inherit.cmake.define = "append"
 cmake.define.CURL_CA_BUNDLE = "none"
 cmake.define.CURL_CA_PATH = "none"
 cmake.define.CURL_CA_FALLBACK = "ON"
 
 [tool.cibuildwheel]
 build-frontend = "build"
-skip = "*t-* *-musllinux_* pp* gp*"
+# Only the runner's own architecture: no 32-bit Windows or i686 Linux wheels.
+archs = ["native"]
+skip = "*t-* *-musllinux_*"
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
 test-requires = ["pytest"]

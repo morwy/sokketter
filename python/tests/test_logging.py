@@ -123,27 +123,34 @@ def test_a_raising_callback_is_logged(caplog: pytest.LogCaptureFixture) -> None:
     assert "log callback failed on purpose" in caplog.text
 
 
-def test_forward_to_logging(caplog: pytest.LogCaptureFixture) -> None:
+def test_forward_to_logging() -> None:
     logger = logging.getLogger("sokketter.test.forwarded")
+    records: List[logging.LogRecord] = []
     forwarded = threading.Event()
 
-    class Notify(logging.Handler):
+    class Keep(logging.Handler):
+        """Keeps the records itself: a handler further up (caplog's on the root logger) runs
+        after this one, on the log thread, so it may not have them yet when the event is set."""
+
         def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
             forwarded.set()
 
-    handler = Notify()
+    handler = Keep()
+    level = logger.level
     logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
     try:
-        with caplog.at_level(logging.DEBUG, logger="sokketter.test.forwarded"):
-            sokketter.set_settings(
-                Settings(LoggingLevel.DEBUG, sokketter.forward_to_logging(logger))
-            )
-            sokketter.devices()[0].power(0, True)
-            assert forwarded.wait(WAIT_SECONDS)
+        sokketter.set_settings(Settings(LoggingLevel.DEBUG, sokketter.forward_to_logging(logger)))
+        sokketter.devices()[0].power(0, True)
+        assert forwarded.wait(WAIT_SECONDS)
     finally:
+        sokketter.set_settings(Settings())
         logger.removeHandler(handler)
+        logger.setLevel(level)
 
-    record = next(r for r in caplog.records if r.name == "sokketter.test.forwarded")
+    record = records[0]
+    assert record.name == "sokketter.test.forwarded"
     assert record.levelno == logging.DEBUG
     assert record.getMessage()
 
