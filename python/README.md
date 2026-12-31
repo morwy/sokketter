@@ -86,9 +86,15 @@ are in an unusual place.
 
 ## Leaving the interpreter
 
-At exit, the package waits up to 5 seconds for library calls and search callbacks that are still
-running, then stops the library, which waits for a device search that is running (a network
-search can take tens of seconds). If calls or callbacks are still running after 5 seconds, it logs
-a warning and does not stop the library. Stop using the library from daemon threads before the
-interpreter exits, and do not let a search callback wait for something that only the main
-program would do: a call or callback that still runs then can hang or abort the exit.
+At exit, the package starts no further search callbacks and waits up to 5 seconds for library
+calls and search callbacks that are still running, then stops the library, which waits for a
+device search that is running (a network search can take tens of seconds). If they are still
+running after 5 seconds, it logs a warning (on Windows only while a session is open), and then:
+
+- on Windows, it leaves the library running and the process exits without waiting for them;
+- on Linux and macOS, it waits for the callbacks however long they take, so a callback that never
+  returns keeps the process from exiting. The library is not stopped while a library call still
+  runs.
+
+Stop using the library from daemon threads before the interpreter exits, and do not let a search
+callback wait for something that only the main program would do.

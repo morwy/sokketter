@@ -27,8 +27,7 @@ _KIND_STATUS = 1
 
 _SHUTDOWN_CALL_TIMEOUT_SECONDS = 5.0
 
-# Also notified when the last running callback returned, for the shutdown.
-_lock = threading.Condition()
+_lock = threading.Lock()
 # Held while a search gets its number and reaches the library, so that the numbers follow the order
 # in which the library receives the searches, which _forget_replaced_searches() relies on. Reentrant:
 # a fake-mode callback may start a search on the same thread. Not _lock, which _dispatch() takes.
@@ -94,8 +93,6 @@ def _dispatch(token: int, kind: int, payload: object) -> None:
                 _delivering[token] -= 1
                 if _delivering[token] == 0:
                     del _delivering[token]
-                    if not _delivering:
-                        _lock.notify_all()
                 if kind == _KIND_STATUS and payload == EnumerationStatus.COMPLETED:
                     _searches.pop(token, None)
     except BaseException:  # noqa: B036
@@ -141,17 +138,23 @@ def _forget_searches() -> None:
         _searches.clear()
 
 
-def _wait_for_callbacks(timeout: float) -> bool:
-    """Waits until no search callback runs; returns False on timeout."""
-    with _lock:
-        return _lock.wait_for(lambda: not _delivering, timeout)
+# Long enough to mean "until the callbacks returned", short enough for every clock type.
+_WAIT_FOREVER_SECONDS = 1e9
 
 
 def _shutdown() -> None:
-    """Stops the library before the interpreter finalizes, so that no library thread enters
-    Python afterwards, when it can deinitialize the library. Waits at most _SHUTDOWN_CALL_TIMEOUT_SECONDS for library calls and search
-    callbacks; the library is only deinitialized if they all ended, since deinitialize() waits for
-    them without a limit."""
+    """Stops the library before the interpreter finalizes.
+
+    Waits at most _SHUTDOWN_CALL_TIMEOUT_SECONDS for library calls and search callbacks, after
+    closing the search dispatch so that no further callback starts. Then:
+    - on Windows, the library is deinitialized only if calls and callbacks ended; otherwise the
+      library is left running (with a warning while a session is open), since the exit ends its
+      threads;
+    - elsewhere, a warning is logged and the exit waits for the callbacks, since the library's
+      static destructor would wait for the search thread anyway, and a callback that runs while
+      the interpreter finalizes aborts or hangs the process.
+    deinitialize() is never called while a library call started before the exit still runs.
+    """
     try:
         deadline = time.monotonic() + _SHUTDOWN_CALL_TIMEOUT_SECONDS
 
@@ -159,20 +162,25 @@ def _shutdown() -> None:
             return max(0.0, deadline - time.monotonic())
 
         calls_finished = _session._wait_for_calls(remaining())
-        callbacks_finished = _wait_for_callbacks(remaining())
-        if _session.is_session_open():
-            if not calls_finished:
-                _logger.warning(
-                    "sokketter library calls still run at exit; the library is not deinitialized"
-                )
-            elif not callbacks_finished:
-                _logger.warning(
-                    "sokketter search callbacks still run at exit; the library is not "
-                    "deinitialized"
-                )
-            else:
-                _session.deinitialize()
-        _sokketter.close_search_dispatch(remaining())
+        callbacks_finished = _sokketter.close_search_dispatch(remaining())
+        session_open = _session.is_session_open()
+        waits = sys.platform != "win32"
+
+        if not calls_finished and session_open:
+            _logger.warning(
+                "sokketter library calls still run at exit; the library is not deinitialized"
+            )
+        if not callbacks_finished and (session_open or waits):
+            _logger.warning(
+                "sokketter search callbacks still run at exit; "
+                + ("waiting for them" if waits else "the library is not deinitialized")
+            )
+
+        if session_open and calls_finished and (callbacks_finished or waits):
+            # Joins the search thread while the interpreter is alive.
+            _session.deinitialize()
+        elif waits and not callbacks_finished:
+            _sokketter.close_search_dispatch(_WAIT_FOREVER_SECONDS)
         _logging._shutdown()
     except BaseException:  # noqa: B036 (exit goes on)
         _report("the sokketter shutdown failed")

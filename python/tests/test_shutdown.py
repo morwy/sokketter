@@ -186,6 +186,35 @@ def test_exit_with_a_callback_that_never_returns_warns_and_ends() -> None:
     )
     elapsed = time.monotonic() - started
 
+    assert process.returncode == 0, process.stdout + process.stderr
     assert "leaving" in process.stdout
     assert "search callbacks still run at exit" in process.stderr, process.stderr
     assert elapsed < 2 * 5 + 5, f"took {elapsed:.1f} s"
+
+
+def test_exit_with_a_slow_callback_ends_cleanly() -> None:
+    # The callback outlasts the exit wait. On Linux and macOS the exit then waits for it, so that it
+    # never runs while the interpreter finalizes (which aborts on Python 3.8-3.13 under glibc and
+    # hangs on 3.14); on Windows the exit goes on without it.
+    process = _run(
+        """
+        import logging
+        logging.basicConfig(level=logging.WARNING)
+        import sokketter._callbacks
+        sokketter._callbacks._SHUTDOWN_CALL_TIMEOUT_SECONDS = 0.5
+        entered = threading.Event()
+        def on_status(status):
+            if not entered.is_set():
+                entered.set()
+                time.sleep(2)
+        sokketter.initialize()
+        sokketter.start_device_search(USB_ONLY, None, on_status)
+        entered.wait(10)
+        print("leaving", flush=True)
+        """,
+        real_mode=True,
+    )
+
+    _assert_clean(process)
+    assert "leaving" in process.stdout
+    assert "search callbacks still run at exit" in process.stderr, process.stderr
