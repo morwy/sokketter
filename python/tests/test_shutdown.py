@@ -207,6 +207,7 @@ def test_exit_with_a_slow_callback_ends_cleanly() -> None:
             if not entered.is_set():
                 entered.set()
                 time.sleep(2)
+                print("callback returned", flush=True)
         sokketter.initialize()
         sokketter.start_device_search(USB_ONLY, None, on_status)
         entered.wait(10)
@@ -217,4 +218,45 @@ def test_exit_with_a_slow_callback_ends_cleanly() -> None:
 
     _assert_clean(process)
     assert "leaving" in process.stdout
-    assert "search callbacks still run at exit" in process.stderr, process.stderr
+    if sys.platform == "win32":
+        assert "search callbacks still run at exit; the library is not" in process.stderr
+    else:
+        assert "search callbacks still run at exit; waiting for them" in process.stderr
+        assert "callback returned" in process.stdout, process.stdout + process.stderr
+
+
+def test_no_search_callback_starts_once_the_exit_began() -> None:
+    # A library call on another thread is still running at exit. The search's first callback
+    # returns only after the exit began; none of its later callbacks may start after that.
+    process = _run(
+        """
+        import atexit
+        from sokketter import _session
+        exit_began = threading.Event()
+        first = threading.Event()
+        def on_status(status):
+            if not first.is_set():
+                first.set()
+                exit_began.wait(10)
+                time.sleep(0.5)  # the exit closes the dispatch meanwhile
+            elif exit_began.is_set():
+                print("late callback", status, flush=True)
+        sokketter.initialize()
+        sokketter.start_device_search(USB_ONLY, None, on_status)
+        first.wait(10)
+        call_started = threading.Event()
+        def slow_call():
+            call_started.set()
+            time.sleep(2)
+        threading.Thread(target=_session._call, args=(slow_call,), daemon=True).start()
+        call_started.wait(10)
+        # Runs before the package's exit handler, which was registered on import.
+        atexit.register(exit_began.set)
+        print("leaving", flush=True)
+        """,
+        real_mode=True,
+    )
+
+    _assert_clean(process)
+    assert "leaving" in process.stdout
+    assert "late callback" not in process.stdout, process.stdout

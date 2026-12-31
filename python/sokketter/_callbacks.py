@@ -145,8 +145,9 @@ _WAIT_FOREVER_SECONDS = 1e9
 def _shutdown() -> None:
     """Stops the library before the interpreter finalizes.
 
-    Waits at most _SHUTDOWN_CALL_TIMEOUT_SECONDS for library calls and search callbacks, after
-    closing the search dispatch so that no further callback starts. Then:
+    Closes the search dispatch so that no further callback starts, then waits at most
+    _SHUTDOWN_CALL_TIMEOUT_SECONDS in all for the search callbacks and library calls that still
+    run. Then:
     - on Windows, the library is deinitialized only if calls and callbacks ended; otherwise the
       library is left running (with a warning while a session is open), since the exit ends its
       threads;
@@ -161,8 +162,10 @@ def _shutdown() -> None:
         def remaining() -> float:
             return max(0.0, deadline - time.monotonic())
 
-        calls_finished = _session._wait_for_calls(remaining())
+        # Closed first, so that no callback starts while the exit waits. Callbacks that ended in
+        # time also ended their own library calls, so the calls wait then sees only the others.
         callbacks_finished = _sokketter.close_search_dispatch(remaining())
+        calls_finished = _session._wait_for_calls(remaining())
         session_open = _session.is_session_open()
         waits = sys.platform != "win32"
 
