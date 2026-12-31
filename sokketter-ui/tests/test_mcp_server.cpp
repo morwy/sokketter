@@ -1019,8 +1019,13 @@ TEST(mcp_server_limits_test, idle_connections_are_closed_after_the_timeout)
 
 TEST(mcp_server_limits_test, connections_in_use_are_kept_past_the_timeout)
 {
+    /**
+     * The gap between two requests must stay well below the timeout even on a slow CI runner,
+     * where a 150 ms pause against a 300 ms timeout took about 270 ms per round and the
+     * connection was closed in between.
+     */
     mcp_server_limits limits;
-    limits.http.idle_timeout = std::chrono::milliseconds(300);
+    limits.http.idle_timeout = std::chrono::milliseconds(1000);
     mcp_server server(nullptr, limits);
     ASSERT_TRUE(server.start(0)) << server.error_string().toStdString();
 
@@ -1034,14 +1039,14 @@ TEST(mcp_server_limits_test, connections_in_use_are_kept_past_the_timeout)
                 ++count;
             }
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
 
         return count;
     });
 
     /**
-     * Six requests over about 900 ms, three times the timeout, all on one connection.
+     * Six requests over about 1500 ms, one and a half times the timeout, all on one connection.
      */
     EXPECT_EQ(answered, 6);
 }
