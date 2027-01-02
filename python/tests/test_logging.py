@@ -80,7 +80,7 @@ def test_a_callback_may_use_a_strip() -> None:
                 done = threading.Event()
                 def callback(message):
                     if len(calls) < 3:
-                        calls.append(strip.info.id)
+                        calls.append(strip.info().id)
                         try:
                             strip.power_state(99)
                         except OperationError:

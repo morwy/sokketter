@@ -18,7 +18,7 @@ import sokketter
 
 with sokketter.session():
     for strip in sokketter.devices():
-        print(strip.info.settings.name, strip.info.id)
+        print(strip.info().settings.name, strip.info().id)
         strip.power(0, True)          # sockets are counted from 0
         print(strip.power_state(0))   # True
 ```
@@ -29,11 +29,11 @@ with sokketter.session():
 - An operation that does not succeed raises `sokketter.OperationError`; its `result` is a
   `sokketter.OperationResult`. A change that took effect but could not be saved raises
   `sokketter.NotSavedError`.
-- `strip.info` is a snapshot: identity, connection, authentication and settings. Change the
-  settings with `strip.apply()`:
+- `strip.info()` reads a snapshot: identity, connection, authentication and settings. Changing
+  the snapshot does not change the strip; change the settings with `strip.apply()`:
 
   ```python
-  settings = strip.info.settings
+  settings = strip.info().settings
   settings.sockets[0].name = "Lamp"
   strip.apply(settings)
   ```
@@ -45,7 +45,7 @@ with sokketter.session():
 
 ```python
 def on_devices(strips):
-    print([strip.info.settings.name for strip in strips])
+    print([strip.info().settings.name for strip in strips])
 
 def on_status(status):
     print(status)                      # e.g. "Looking for the new USB devices"

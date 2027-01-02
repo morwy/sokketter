@@ -42,7 +42,7 @@ def test_update_check_without_network() -> None:
 def test_device_by_id() -> None:
     strip = sokketter.devices()[1]
 
-    found = sokketter.device(strip.info.id)
+    found = sokketter.device(strip.info().id)
 
     assert isinstance(found, sokketter.PowerStrip)
     assert found == strip

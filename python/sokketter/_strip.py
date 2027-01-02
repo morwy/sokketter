@@ -29,9 +29,11 @@ class PowerStrip:
     def __init__(self, native: _sokketter.PowerStrip) -> None:
         self._native = native
 
-    @property
     def info(self) -> PowerStripInfo:
-        """A snapshot of the strip's state: identity, connection, settings."""
+        """Reads a snapshot of the strip's state: identity, connection, settings.
+
+        Changing the snapshot does not change the strip; pass changed settings to apply().
+        """
         return self._native.info()
 
     @property
@@ -73,13 +75,13 @@ class PowerStrip:
         return str(_call(self._native.to_string))
 
     def __repr__(self) -> str:
-        info = self.info
+        info = self.info()
         return f"<PowerStrip id={info.id!r} name={info.settings.name!r}>"
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, PowerStrip):
             return NotImplemented
-        return self.info.id == other.info.id
+        return self.info().id == other.info().id
 
     def __hash__(self) -> int:
-        return hash(self.info.id)
+        return hash(self.info().id)
