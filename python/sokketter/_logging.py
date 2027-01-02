@@ -47,6 +47,7 @@ class Settings:
 
 _lock = threading.Lock()
 _callback: Optional[LogCallback] = None
+_level = LoggingLevel.ERR
 _thread: Optional[threading.Thread] = None
 _closed = False
 
@@ -77,7 +78,9 @@ def _deliver() -> None:
 
         with _lock:
             callback = _callback
-        if callback is None:
+            level = _level
+        # Messages logged before a level change may still wait in the queue.
+        if callback is None or int(message.level) < int(level):
             continue
 
         try:
@@ -88,12 +91,13 @@ def _deliver() -> None:
 
 def set_settings(settings: Settings) -> None:
     """Sets how the library logs; takes effect at once, also during a session."""
-    global _callback, _thread
+    global _callback, _level, _thread
 
     with _lock:
         if _closed:
             return
         _callback = settings.logging_callback
+        _level = settings.logging_level
         if _callback is not None and _thread is None:
             _thread = threading.Thread(target=_deliver, name="sokketter-log", daemon=True)
             _thread.start()

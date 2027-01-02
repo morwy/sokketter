@@ -62,7 +62,30 @@ def test_the_level_filters_messages() -> None:
     strip.power(0, True)
     strip.power_state(0)
 
-    assert not collector.received.wait(0.5)
+    assert not collector.received.wait(0.5), [m.message for m in collector.messages]
+
+
+def test_messages_queued_before_a_level_change_are_filtered() -> None:
+    # DEBUG messages still wait in the queue when the level goes up to ERR and the callback
+    # changes: the new callback must not receive them.
+    held = threading.Event()
+    release = threading.Event()
+
+    def holding(message: LogMessage) -> None:
+        held.set()
+        release.wait(WAIT_SECONDS)
+
+    sokketter.set_settings(Settings(logging_level=LoggingLevel.DEBUG, logging_callback=holding))
+    strip = sokketter.devices()[0]
+    strip.power(0, True)
+    strip.power_state(0)
+    assert held.wait(WAIT_SECONDS)
+
+    collector = Collector()
+    sokketter.set_settings(Settings(logging_level=LoggingLevel.ERR, logging_callback=collector))
+    release.set()
+
+    assert not collector.received.wait(0.5), [m.message for m in collector.messages]
 
 
 def test_a_callback_may_use_a_strip() -> None:

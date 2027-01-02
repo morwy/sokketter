@@ -71,7 +71,9 @@ sokketter.set_settings(sokketter.Settings(
 ))
 ```
 
-Library messages reach the callback on a thread named `sokketter-log`. If more than 10 000
+Library messages reach the callback on a thread named `sokketter-log`, and only those at or above
+the level currently set: after a change, messages that were logged before it and still wait are
+filtered by the new level. If more than 10 000
 messages wait at once, newer ones are dropped, and a message says how many.
 
 ## Linux
