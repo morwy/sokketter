@@ -27,8 +27,10 @@ import pathlib
 import plistlib
 import re
 import shutil
+import importlib.util
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 from enum import Enum
@@ -145,6 +147,8 @@ class Build:
         self.logger.info(
             "Temp binary output directory: %s", self.temp_binary_output_dir
         )
+
+        self.python_tests_possible: bool | None = None
 
         self.results_output_dir = os.path.join(self.workspace, "results")
         self.logger.info("Results output directory: %s", self.results_output_dir)
@@ -550,7 +554,12 @@ class Build:
 
         return environment
 
-    def __execute_command(self, cmake_command, cwd: str | None = None):
+    def __execute_command(
+        self,
+        cmake_command,
+        cwd: str | None = None,
+        extra_environment: dict[str, str] | None = None,
+    ):
         try:
             command_to_run = cmake_command
             command_environment = None
@@ -561,6 +570,11 @@ class Build:
                 and self.windows_msvc_env_script is not None
             ):
                 command_environment = self.__get_windows_msvc_environment()
+
+            if extra_environment:
+                if command_environment is None:
+                    command_environment = os.environ.copy()
+                command_environment.update(extra_environment)
 
             self.logger.info(
                 "Executing command: %s",
@@ -1119,6 +1133,10 @@ class Build:
         if BuildStage.TEST.value in self.stages:
             cmake_command.append("-DSOKKETTER_ENABLE_TESTING=true")
 
+            if self.__check_python_test_prerequisites():
+                cmake_command.append("-DSOKKETTER_BUILD_PYTHON=ON")
+                cmake_command.append(f"-DPython_EXECUTABLE={sys.executable}")
+
         self.__execute_command(cmake_command)
 
         self.logger.info("CMake configuration completed successfully.")
@@ -1193,6 +1211,92 @@ class Build:
 
         self.logger.info("Build verification completed successfully.")
 
+    def __are_python_tests_required(self) -> bool:
+        """
+        Tell whether missing Python tests fail the build (set by CI) instead of being skipped.
+        """
+        return os.environ.get("SOKKETTER_REQUIRE_PYTHON_TESTS") == "1"
+
+    def __skip_python_tests(self, reason: str) -> None:
+        """
+        Skip the Python module and its tests with a warning, or fail if they are required.
+        """
+        if self.__are_python_tests_required():
+            raise RuntimeError(
+                f"Python tests are required (SOKKETTER_REQUIRE_PYTHON_TESTS=1), but {reason}."
+            )
+
+        self.logger.warning("Skipping the Python module and its tests: %s.", reason)
+
+    def __check_python_test_prerequisites(self) -> bool:
+        """
+        Check, once per run, that the Python running Build.py can build the native module and run
+        its tests.
+        """
+        if self.python_tests_possible is None:
+            self.python_tests_possible = self.__find_python_test_prerequisites()
+
+        return self.python_tests_possible
+
+    def __find_python_test_prerequisites(self) -> bool:
+        """
+        Look for Python's headers, its import library on Windows, and pytest.
+        """
+        include_folder = sysconfig.get_paths().get("include", "")
+        if not os.path.isfile(os.path.join(include_folder, "Python.h")):
+            self.__skip_python_tests(f"Python.h was not found in '{include_folder}'")
+            return False
+
+        if self.system == System.WINDOWS:
+            import_library = os.path.join(
+                sys.base_prefix,
+                "libs",
+                f"python{sys.version_info.major}{sys.version_info.minor}.lib",
+            )
+            if not os.path.isfile(import_library):
+                self.__skip_python_tests(f"'{import_library}' was not found")
+                return False
+
+        if importlib.util.find_spec("pytest") is None:
+            self.__skip_python_tests(
+                f"pytest is not installed for {sys.executable} (pip install pytest)"
+            )
+            return False
+
+        self.logger.info("Building the Python module for %s.", sys.executable)
+        return True
+
+    def __test_python(self) -> None:
+        """
+        Run the Python package's tests against the package built next to the binaries.
+        """
+        if not self.__check_python_test_prerequisites():
+            return
+
+        python_output_dir = os.path.join(self.temp_binary_output_dir, "python")
+        native_modules = glob.glob(
+            os.path.join(python_output_dir, "sokketter", "_sokketter*")
+        )
+        if not native_modules:
+            self.__skip_python_tests(
+                f"no native module was built in '{python_output_dir}'"
+            )
+            return
+
+        test_command = [
+            sys.executable,
+            "-m",
+            "pytest",
+            os.path.join(self.workspace, "python", "tests"),
+            "-p",
+            "no:cacheprovider",
+        ]
+        self.__execute_command(
+            test_command,
+            cwd=self.workspace,
+            extra_environment={"PYTHONPATH": python_output_dir},
+        )
+
     def __test(self) -> None:
         # Every discovered test runs in its own process with its own storage folder and port, so
         # the tests can run in parallel; most take well under a second, while the few that wait
@@ -1206,6 +1310,8 @@ class Build:
             str(os.cpu_count() or 1),
         ]
         self.__execute_command(test_command)
+
+        self.__test_python()
 
     def __package_library(self) -> None:
         """

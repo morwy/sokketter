@@ -146,13 +146,13 @@ namespace test_support {
     public:
         /**
          * @brief raises the flag and wakes every waiter.
+         * @attention notifies under the lock: a waiter may destroy the signal as soon as it
+         * returns from wait(), which it cannot do before this call released the lock.
          */
         auto raise() -> void
         {
-            {
-                const std::lock_guard<std::mutex> lock(m_mutex);
-                m_raised = true;
-            }
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            m_raised = true;
             m_cv.notify_all();
         }
 

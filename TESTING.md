@@ -13,6 +13,7 @@ described in [README.md](README.md) and [AGENTS.md](AGENTS.md).
 | `sokketter-cli` | CLI11 command-line front end.        | [sokketter-cli/sources/cli_parser.cpp](sokketter-cli/sources/cli_parser.cpp) |
 | `sokketter`  | Qt6 Widgets GUI.                     | [sokketter-ui/sources/mainwindow.cpp](sokketter-ui/sources/mainwindow.cpp)   |
 | Installation packages | Windows installer, `.deb`, AppImage, DMG and zips. | [Build.py](Build.py) (PACKAGE stage)                              |
+| Python package  | `sokketter` wheels for CPython 3.8–3.15. | [python/](python), [pyproject.toml](pyproject.toml)                              |
 
 ### Supported devices
 
@@ -346,6 +347,22 @@ Silent installation and removal:
 | INST-MAC-02 | Manual | Download the DMG through a browser (quarantined), install the app and launch it.                                                                     | Gatekeeper blocks the first launch (not notarized); **Open Anyway** in **System Settings → Privacy & Security** allows it; later launches start normally.                                  | ⚠️               | ⚠️             | ⬜             |
 | INST-MAC-03 | Shell  | `hdiutil verify sokketter-….dmg`; `codesign --verify --deep --strict /Applications/sokketter.app`; `codesign --verify` on the CLI.                    | Checksum valid; both signatures valid.                                                                                                                                                      | ⚠️               | ⚠️             | ⬜             |
 | INST-MAC-04 | Shell  | Copy `sokketter-cli` from the quarantined DMG to `/usr/local/bin` and run it from a terminal.                                                        | Runs, or is blocked by Gatekeeper until `xattr -d com.apple.quarantine` is applied; record which.                                                                                          | ⚠️               | ⚠️             | ⬜             |
+
+## D. Python package (`sokketter` wheels)
+
+The pytest suite in [python/tests/](python/tests) runs against fake strips in the TEST stage of
+Build.py and, in CI, against every built wheel. The cases below are the ones it cannot cover:
+installing from PyPI on a clean machine, and real strips. Use a fresh virtual environment
+(`python -m venv`) with nothing but the wheel installed.
+
+| ID        | Steps                                                                                  | Expected                                                                                                  | Result: Windows | Result: Linux | Result: macOS |
+| --------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | --------------- | ------------- | ------------- |
+| PY-01     | `pip install sokketter`, then `python -c "import sokketter; print(sokketter.version())"` | Installs without a compiler or Qt; prints the release version.                                           | ⬜               | ⬜             | ⬜             |
+| PY-02     | With a USB strip connected: `sokketter.devices()` inside `sokketter.session()`          | The strip is listed; `info.bus` is `DeviceBus.USB`; on Linux only with the udev rules installed.          | ⬜               | ⬜             | ⬜             |
+| PY-03     | `strip.power(0, True)`, `strip.power_state(0)`, `strip.toggle(0)`                       | The socket switches; `power_state` matches the strip's LED.                                               | ⬜               | ⬜             | ⬜             |
+| PY-04     | With a LAN strip: `strip.log_in(<password>)`, then `strip.power(0, True)`               | Works; a wrong password raises `OperationError` with `PASSWORD_REJECTED`; the password is in no log line. | ⬜               | ⬜             | ⬜             |
+| PY-05     | `start_device_search(DeviceFilter(), print, print)`, then leave the interpreter at once | The interpreter exits within a few seconds, without an error.                                             | ⬜               | ⬜             | ⬜             |
+| PY-06     | `sokketter.check_for_update_async()`, wait, then `last_update_check_status()`          | `checked_at` is set (HTTPS works with the system's certificates).                                        | ⬜               | ⬜             | ⬜             |
 
 ---
 

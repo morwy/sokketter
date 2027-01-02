@@ -1,0 +1,163 @@
+name: Python wheels
+
+# Builds and tests the sokketter wheels. Called by the other workflows: on pull requests with the
+# oldest and newest Python of each platform, otherwise with every supported version.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Branch, tag or commit to build (empty for the commit that started the run).
+        type: string
+        default: ''
+      all-versions:
+        description: Build every supported Python version, not only the oldest and newest.
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    name: build (${{ matrix.os }}, ${{ matrix.leg }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022, windows-11-arm, macos-15-intel, macos-15]
+        # cibuildwheel 4 no longer builds Python 3.8, and pybind11 3.1 no longer supports it, so
+        # 3.8 is built with the last versions of both that do (pybind11 is picked by CMake).
+        leg: [cp38, current]
+        exclude:
+          # The first official Windows ARM64 CPython is 3.11.
+          - os: windows-11-arm
+            leg: cp38
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.ref }}
+        fetch-depth: 0
+        submodules: 'recursive'
+
+    - name: Select the Python versions
+      id: select
+      shell: bash
+      run: |
+        if [ "${{ matrix.leg }}" = "cp38" ]; then
+          BUILD="cp38-*"
+        elif [ "${{ inputs.all-versions }}" = "true" ]; then
+          BUILD="cp39-* cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
+        elif [ "${{ matrix.os }}" = "windows-11-arm" ]; then
+          BUILD="cp311-* cp315-*"
+        else
+          BUILD="cp315-*"
+        fi
+        if [ "${{ matrix.os }}" = "windows-11-arm" ]; then
+          # cibuildwheel can build 3.9 and 3.10 for ARM64 from unofficial packages; not shipped.
+          BUILD="${BUILD//cp39-\*/}"
+          BUILD="${BUILD//cp310-\*/}"
+        fi
+        echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+
+    - name: Build and test the wheels (Python 3.8)
+      if: ${{ matrix.leg == 'cp38' }}
+      uses: pypa/cibuildwheel@v3.4.1
+      env:
+        CIBW_BUILD: ${{ steps.select.outputs.build }}
+      with:
+        output-dir: wheelhouse
+
+    - name: Build and test the wheels
+      if: ${{ matrix.leg == 'current' }}
+      uses: pypa/cibuildwheel@v4.4.0
+      env:
+        CIBW_BUILD: ${{ steps.select.outputs.build }}
+      with:
+        output-dir: wheelhouse
+
+    - name: Upload the wheels
+      uses: actions/upload-artifact@v4
+      with:
+        name: python-wheels-${{ matrix.os }}-${{ matrix.leg }}
+        path: wheelhouse/*.whl
+        if-no-files-found: error
+
+  test:
+    # cibuildwheel already ran the pytest suite against every wheel, each installed into a fresh
+    # environment without Qt. This job checks that the set of wheels is complete, and that HTTPS
+    # works on Ubuntu with the OpenSSL bundled into the manylinux wheels.
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+    - name: Download the wheels
+      uses: actions/download-artifact@v4
+      with:
+        pattern: python-wheels-*
+        path: dist
+        merge-multiple: true
+
+    - name: Check the set of wheels
+      shell: bash
+      env:
+        ALL_VERSIONS: ${{ inputs.all-versions }}
+      run: |
+        python3 - <<'EOF'
+        import os
+        import pathlib
+
+        if os.environ["ALL_VERSIONS"] == "true":
+            versions = [f"cp3{minor}" for minor in range(8, 16)]
+            arm_versions = [f"cp3{minor}" for minor in range(11, 16)]
+        else:
+            versions = ["cp38", "cp315"]
+            arm_versions = ["cp311", "cp315"]
+
+        platforms = ["linux_x86_64", "linux_aarch64", "macosx_15_0_x86_64", "macosx_15_0_arm64", "win_amd64"]
+        expected = {(v, p) for v in versions for p in platforms}
+        expected |= {(v, "win_arm64") for v in arm_versions}
+
+        def key(name):
+            # name-version-python-abi-platform.whl; auditwheel picks the manylinux tags itself, so
+            # Linux wheels are compared by architecture only.
+            python, abi, platform = name[: -len(".whl")].split("-")[2:]
+            if abi != python:
+                raise SystemExit(f"{name}: not a version-specific CPython wheel")
+            if "manylinux" in platform:
+                platform = "linux_" + ("aarch64" if "aarch64" in platform else "x86_64")
+            return python, platform
+
+        names = sorted(p.name for p in pathlib.Path("dist").glob("*.whl"))
+        print("\n".join(names))
+        found = [key(n) for n in names]
+        missing = sorted(expected - set(found))
+        unexpected = sorted(set(found) - expected)
+        duplicates = sorted({k for k in found if found.count(k) > 1})
+        if missing or unexpected or duplicates:
+            raise SystemExit(f"missing: {missing}\nunexpected: {unexpected}\nduplicates: {duplicates}")
+        print(f"{len(names)} wheels, as expected")
+        EOF
+
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.15'
+
+    - name: Checkout the check script
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.ref }}
+        sparse-checkout: .github/scripts
+        path: source
+
+    - name: HTTPS update check from the installed wheel
+      shell: bash
+      run: |
+        python -m venv venv
+        venv/bin/python -m pip install --no-index --find-links dist sokketter
+        export LIBSOKKETTER_TEST_STORAGE_PATH="$RUNNER_TEMP/sokketter-storage"
+        mkdir -p "$LIBSOKKETTER_TEST_STORAGE_PATH"
+        venv/bin/python source/.github/scripts/check_wheel_https.py

@@ -43,3 +43,25 @@ if(SOKKETTER_ENABLE_TESTING)
 
     message("GoogleTest test library was fetched to directory: ${googletest_SOURCE_DIR}.")
 endif()
+
+if(SOKKETTER_BUILD_PYTHON)
+    #
+    # pybind11 3.1 dropped Python 3.8, so modules for 3.8 are built with the last release that
+    # supports it. The root CMakeLists.txt has found Python already; pybind11 reuses that result.
+    #
+    if(Python_VERSION VERSION_LESS 3.9)
+        set(SOKKETTER_PYBIND11_VERSION 3.0.4)
+    else()
+        set(SOKKETTER_PYBIND11_VERSION 3.1.0)
+    endif()
+
+    message("Fetching pybind11 ${SOKKETTER_PYBIND11_VERSION}.")
+
+    set(PYBIND11_FINDPYTHON ON CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        pybind11
+        URL https://github.com/pybind/pybind11/archive/refs/tags/v${SOKKETTER_PYBIND11_VERSION}.tar.gz
+    )
+    FetchContent_MakeAvailable(pybind11)
+endif()

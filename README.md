@@ -80,10 +80,31 @@ To run the application, you need to make it executable by running the following 
 chmod +x APPLICATION_DOWNLOAD_PATH
 ```
 
+## Python
+
+The `sokketter` Python package wraps libsokketter for CPython 3.8 to 3.15, with wheels for
+Windows, macOS 15 and later, and Linux (glibc 2.28 or later):
+
+```bash
+pip install sokketter
+```
+
+```python
+import sokketter
+
+with sokketter.session():
+    for strip in sokketter.devices():
+        strip.power(0, True)  # sockets are counted from 0
+```
+
+On Linux, USB access needs the udev rules from [udev-rules/](udev-rules). See
+[python/README.md](python/README.md) for errors, background searches and logging.
+
 ## Credits
 
 * [cli11](https://github.com/CLIUtils/CLI11) - used as source code, non-modified, originally distributed under its own license.
 * [googletest](https://github.com/google/googletest) - used as source code, non-modified, originally distributed under BSD-3-Clause license.
+* [pybind11](https://github.com/pybind/pybind11) - used as source code for the Python package, non-modified, originally distributed under BSD-3-Clause license.
 * [kommpot](https://github.com/morwy/kommpot) - used as source code, non-modified, originally distributed under BSD-3-Clause license.
 * [spdlog](https://github.com/gabime/spdlog) - used as source code, non-modified, originally distributed under MIT license.
 * [Elise Navennec - function export implementation](https://atomheartother.github.io/c++/2018/07/12/CPPDynLib.html) - used as source code, non-modified, originally distributed under MIT license.
